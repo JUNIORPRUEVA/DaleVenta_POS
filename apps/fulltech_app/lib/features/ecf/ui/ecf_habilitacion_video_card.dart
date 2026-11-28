@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_colors.dart';
 import '../../../core/utils/safe_url_launcher.dart';
+import 'ecf_inline_tutorial_video.dart';
 
 /// Espacio profesional para el vídeo de preparación previa.
 ///
-/// El vídeo es CONFIGURACIÓN, no un activo inventado: se define con
-/// `--dart-define=ECF_HABILITATION_VIDEO_URL=https://…`. Mientras no exista una
-/// URL, la tarjeta muestra la guía escrita y el enlace al portal oficial; nunca
-/// un reproductor vacío que aparente contenido que no hay.
+/// El API proporciona la URL temporal; el valor de compilación queda como
+/// alternativa compatible. El tutorial se reproduce en la propia tarjeta.
+/// Sin URL se conserva la guía y el enlace al portal oficial.
 class EcfHabilitacionVideoCard extends StatelessWidget {
   const EcfHabilitacionVideoCard({
     super.key,
@@ -54,13 +54,9 @@ class EcfHabilitacionVideoCard extends StatelessWidget {
               child: AspectRatio(
                 aspectRatio: 16 / 9,
                 child: hasVideo
-                    ? _VideoSurface(
+                    ? EcfInlineTutorialVideo(
                         key: const ValueKey('ecf_habilitacion_video_surface'),
-                        onPlay: () => safeOpenUrl(
-                          context,
-                          Uri.parse(_effectiveUrl),
-                          copiedMessage: 'Enlace del vídeo copiado',
-                        ),
+                        url: _effectiveUrl,
                       )
                     : const _VideoPlaceholder(
                         key: ValueKey('ecf_habilitacion_video_placeholder'),
@@ -133,50 +129,6 @@ class EcfHabilitacionVideoCard extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _VideoSurface extends StatelessWidget {
-  const _VideoSurface({super.key, required this.onPlay});
-  final VoidCallback onPlay;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF0F172A),
-      child: InkWell(
-        mouseCursor: SystemMouseCursors.click,
-        onTap: onPlay,
-        child: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: const BoxDecoration(
-                  color: Color(0xFF1957E6),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  color: Colors.white,
-                  size: 28,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Ver el vídeo de preparación',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
