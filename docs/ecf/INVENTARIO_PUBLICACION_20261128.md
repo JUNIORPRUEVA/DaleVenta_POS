@@ -2,6 +2,8 @@
 
 Alcance: trabajo reciente del video/ticket de FullPOS y navegación/Cobro del otro chat de CRM. Otros chats confirmados detenidos. Se usan worktrees propios y no se reescribe historial.
 
+Actualización: el propietario informó que unió accidentalmente el PR #60. La rama `agent/corregir-merge-ticket-20261128` retira esa implementación experimental y recupera el código de impresión anterior; el trabajo sigue conservado en `b65979e`. La tabla siguiente describe el inventario histórico, no una autorización de despliegue del ticket experimental.
+
 | Trabajo | Conservación y publicación | Estado |
 | --- | --- | --- |
 | Tutorial de bienvenida FullPOS | df1922f, rama agent/ecf-welcome-video-20261128, PR FullPOS #59 hacia production-main | API compilada; 19 pruebas aprobadas; CI pendiente al consultar |

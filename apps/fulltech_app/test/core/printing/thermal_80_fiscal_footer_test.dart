@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:daleventa_pos/core/printing/esc_pos/fullpos_esc_pos_receipt_renderer.dart';
 import 'package:daleventa_pos/core/printing/esc_pos/thermal_receipt_view_model.dart';
 import 'package:daleventa_pos/core/printing/models/company_info.dart';
 import 'package:daleventa_pos/core/printing/models/ticket_data.dart';
@@ -100,6 +101,19 @@ void main() {
           ]) {
             expect(text, contains(value));
           }
+          expect(text.toUpperCase(), contains('UNIDAD'));
+          expect(
+            RegExp('ITBIS').allMatches(text).length,
+            greaterThanOrEqualTo(2),
+            reason: 'El ITBIS del artículo no debe desaparecer del PDF térmico',
+          );
+          final rawLines = FullPosEscPosReceiptRenderer().previewLines(receipt);
+          expect(rawLines.join(' ').toUpperCase(), contains('UNIDAD'));
+          expect(
+            rawLines.where((line) => line.contains('ITBIS:')).length,
+            receipt.items.length,
+            reason: 'Cada artículo electrónico conserva su ITBIS en ESC/POS',
+          );
           expect(text.contains('S9Qvrj'), receipt.ecf!.hasStamp);
           expect(text.contains('13-11-2026 08:45:19'), receipt.ecf!.hasStamp);
           if (state == 'CONTINGENCY') expect(text, contains('PENDIENTE DGII'));
