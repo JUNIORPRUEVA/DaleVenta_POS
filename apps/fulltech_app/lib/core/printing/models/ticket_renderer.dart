@@ -225,10 +225,7 @@ class TicketRenderer {
 
     add(sep);
     if (layout.showSubtotalItbisTotal) {
-      addMoneyLine(
-        data.combinesSubtotal ? 'Subtotal gravado' : 'Subtotal',
-        data.resolvedSubtotal,
-      );
+      addMoneyLine('Subtotal', data.resolvedSubtotal);
       if (layout.showDiscounts) {
         if (data.productDiscount > 0) {
           add(
@@ -267,7 +264,7 @@ class TicketRenderer {
         if (data.exemptAmount > 0) {
           addMoneyLine('Monto exento', data.exemptAmount);
         }
-        if (data.taxableBase > 0 && !data.combinesSubtotal) {
+        if (data.taxableBase > 0) {
           addMoneyLine('Monto gravado', data.taxableBase);
         }
         if (data.itbis > 0) {
