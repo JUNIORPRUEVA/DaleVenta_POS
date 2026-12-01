@@ -27,7 +27,7 @@ describe("CashService multi-device consistency", () => {
     id: "1111aaaa-1111-4111-8111-111111111111",
     openedByUserId: user.id,
     cashboxDailyId: null,
-    openedAt: new Date("2026-08-22T10:00:00Z"),
+    openedAt: new Date(Date.now() - 60 * 60 * 1000),
     status: "OPEN",
     userName: "Cajero",
     businessDate: currentBusinessDay(),

@@ -122,7 +122,7 @@ void main() {
         );
         final expected = gate['pendingClose'] == true ? 'cierre de caja'
             : gate['requiresReview'] == true ? 'Revisión pendiente.'
-            : gate['staleBusinessDate'] == true ? 'turno anterior' : 'no está habilitado';
+            : gate['staleBusinessDate'] == true ? 'turno vencido' : 'no está habilitado';
         await expectLater(charge(repo), throwsA(isA<ApiException>()
           .having((error) => error.message, 'cash verdict', contains(expected))));
         expect(posts, 0);
@@ -151,7 +151,7 @@ void main() {
                 'shiftId': 'shift-a',
                 'userId': 'user-a',
                 'status': 'OPEN',
-                'openedAt': '2026-11-27T12:00:00Z',
+                'openedAt': DateTime.now().toUtc().subtract(const Duration(hours: 1)).toIso8601String(),
                 'businessDate': '2026-11-27',
               },
             });
@@ -558,14 +558,14 @@ void main() {
   );
 
   test(
-    'cached shift is usable today but cannot carry into a later business day',
+    'cached shift crosses midnight but expires at 24 hours',
     () {
       final session = ActiveCashSession(
         userId: 'u',
         shiftId: 's',
         status: 'OPEN',
         userName: 'U',
-        openedAt: _opened,
+        openedAt: DateTime.utc(2026, 11, 27, 12),
         businessDate: '2026-11-27',
       );
       final gate = CashGateState(
@@ -580,13 +580,13 @@ void main() {
       );
       expect(
         gate.checkoutBlockReason(now: DateTime.utc(2026, 11, 28, 4)),
-        contains('turno anterior'),
+        isNull,
       );
+      expect(gate.checkoutBlockReason(now: DateTime.utc(2026, 11, 28, 11, 59)), isNull);
+      expect(gate.checkoutBlockReason(now: DateTime.utc(2026, 11, 28, 12)), contains('turno vencido'));
     },
   );
 }
-
-final _opened = DateTime.utc(2026, 11, 27, 12);
 
 ResponseBody _json(Object value, [int status = 200]) => ResponseBody.fromString(
   jsonEncode(value),

@@ -101,10 +101,12 @@ UserModel _user({String? companyId = 'company-a', String? role = 'ADMIN'}) =>
 class _EcfBackendState {
   _EcfBackendState({
     required this.enabledByCompany,
+    this.pilotEligible = false,
     Map<String, bool>? allowByCompany,
   }) : allowByCompany = allowByCompany ?? <String, bool>{};
 
   final Map<String, bool> enabledByCompany;
+  final bool pilotEligible;
 
   /// Excepción «vender sin comprobante», por empresa.
   final Map<String, bool> allowByCompany;
@@ -122,6 +124,7 @@ class _EcfBackendState {
       // La activación confirma también los impuestos, como hace el backend.
       taxEnabled: enabledByCompany[companyId] ?? false,
       ecfEnabled: enabledByCompany[companyId] ?? false,
+      ecfPilotEligible: pilotEligible,
     );
   }
 }
@@ -486,8 +489,9 @@ Future<void> _turnEcfOff(WidgetTester tester, {bool confirm = true}) async {
   await _settleToggle(tester);
 }
 
-_EcfBackendState _backendWith({bool companyA = false}) => _EcfBackendState(
+_EcfBackendState _backendWith({bool companyA = false, bool pilotEligible = false}) => _EcfBackendState(
   enabledByCompany: <String, bool>{'company-a': companyA, 'company-b': false},
+  pilotEligible: pilotEligible,
 );
 
 /// Interruptor de la excepción fiscal, distinto del general.
@@ -658,11 +662,11 @@ void main() {
     });
 
     testWidgets(
-      '6/7/8 — desactivar: confirmación, PATCH y el módulo desaparece',
+      '6/7/8 — desactivar con asistente elegible: confirmación, PATCH y el módulo desaparece',
       (tester) async {
         final harness = await _pumpSettings(
           tester,
-          backend: _backendWith(companyA: true),
+          backend: _backendWith(companyA: true, pilotEligible: true),
         );
         expect(tester.widget<CompactSquareSwitch>(_ecfSwitch()).value, isTrue);
 
@@ -676,6 +680,7 @@ void main() {
 
         expect(harness.backend.patchCalls, [false]);
         expect(tester.widget<CompactSquareSwitch>(_ecfSwitch()).value, isFalse);
+        await _captureQa(tester, 'empresa-asistente-desactivado');
 
         await _openDrawer(tester);
         await _scrollDrawerToBottom(tester);
@@ -683,6 +688,15 @@ void main() {
         _expectNoExtraModules();
         expect(_drawerText(_ecfDrawerLabel), findsNothing);
         expect(harness.httpCalls, isEmpty);
+        await _captureQa(tester, 'drawer-asistente-desactivado');
+
+        await _closeDrawer(tester);
+        await _turnEcfOn(tester);
+        expect(harness.backend.patchCalls, [false, true]);
+        expect(harness.backend.enabledByCompany['company-b'], isFalse);
+        await _openDrawer(tester);
+        await _scrollDrawerToBottom(tester);
+        expect(_drawerText(_ecfDrawerLabel), findsOneWidget);
       },
     );
 

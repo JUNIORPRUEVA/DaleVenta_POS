@@ -134,11 +134,12 @@ export class CashService {
     }
 
     const userOpenShift = openShifts[0] ?? null;
-    // Turno vencido = turno abierto de un día comercial anterior. Se devuelve
-    // para que el usuario pueda CERRARLO (antes el 409 lo dejaba sin salida),
-    // pero queda bloqueado para operar (`canOperate: false`).
+    // Nombre de campo legacy conservado para clientes anteriores: la vigencia
+    // se decide por la ventana de 24 horas, nunca por cruzar medianoche.
     const staleBusinessDate = userOpenShift
-      ? (userOpenShift.businessDate ?? businessDate) !== businessDate
+      ? !evaluateShiftOperationWindow({
+          occurredAt: new Date(), session: userOpenShift,
+        }).allowed
       : false;
     if (userOpenShift && staleBusinessDate) {
       // Observabilidad: turno vencido detectado antes de que bloquee ventas.
@@ -223,11 +224,12 @@ export class CashService {
               throw new ConflictException({code:'CASH_OFFLINE_OPEN_CONFLICT',
                 message:'La apertura pendiente no coincide con el turno registrado. Revisa su identidad e importe; no se aplicó a otro turno.'});
             }
-            // Nunca se reutiliza en silencio un turno de otro día comercial:
-            // eso permitía que ventas de días posteriores cayeran en el cierre
-            // anterior. El cliente recibe la identidad del turno a cerrar.
+            // Un turno vigente se conserva al cruzar medianoche. Un turno
+            // vencido debe cerrarse antes de abrir otro; no se reabre ni reemplaza.
             const existingStale =
-              (existing.businessDate ?? businessDate) !== businessDate;
+              !evaluateShiftOperationWindow({
+                occurredAt: evidence?.openedAt ?? new Date(), session: existing,
+              }).allowed;
             if (existingStale) {
               this.logger.warn(
                 `cash.open.rejected reason=previous_shift_open company=${companyId} userId=${user.id} session=${existing.id} sessionBusinessDate=${existing.businessDate ?? "null"} currentBusinessDate=${businessDate}`,
@@ -986,8 +988,8 @@ export class CashService {
       );
     }
     // Ventana operativa: la operación debe haber ocurrido dentro de la vida del
-    // turno y dentro de su día comercial (o del siguiente, para turnos
-    // nocturnos). Reemplaza al rechazo por "turno legacy ambiguo" en este
+    // turno y antes de cumplir 24 horas desde la apertura. Reemplaza al rechazo
+    // por "turno legacy ambiguo" en este
     // camino: es más preciso (mismo 409, motivo distinto) y cubre también el
     // caso de turno vencido sin turno más nuevo del día.
     //
@@ -1093,7 +1095,7 @@ export class CashService {
   }
 
   /**
-   * Turnos abiertos de días comerciales anteriores (sólo ADMIN).
+   * Turnos abiertos cuya ventana de 24 horas venció (sólo ADMIN).
    *
    * Da visibilidad antes de que el turno vencido bloquee al empleado. No
    * modifica nada.
@@ -1107,13 +1109,15 @@ export class CashService {
         companyId,
         status: "OPEN",
         closedAt: null,
-        businessDate: { not: businessDate },
       },
       orderBy: { openedAt: "asc" },
     });
+    const assessedAt = new Date();
     return {
       businessDate,
-      items: rows.map((session) => ({
+      items: rows.filter((session) => !evaluateShiftOperationWindow({
+        occurredAt: assessedAt, session,
+      }).allowed).map((session) => ({
         ...this.mapActiveSession(session),
         openedByUserId: session.openedByUserId,
         userName: session.userName ?? "Usuario",
@@ -1887,47 +1891,6 @@ export class CashService {
       terminalName: session.terminalNameSnapshot ?? null,
       terminalCode: session.terminalCodeSnapshot ?? null,
     };
-  }
-
-  private async rejectAmbiguousLegacyOpenSession(
-    userId: string,
-    companyId: string,
-    session: {
-      id: string;
-      openedAt: Date;
-      businessDate: string | null;
-    },
-    context: string,
-    client: Pick<Prisma.TransactionClient, "cashSession"> = this.prisma,
-  ) {
-    const businessDate = this.businessDate();
-    if (session.businessDate === businessDate) return;
-
-    const newerCurrentOpen = await client.cashSession.findFirst({
-      where: {
-        companyId,
-        status: "OPEN",
-        closedAt: null,
-        businessDate,
-        id: { not: session.id },
-        openedAt: { gt: session.openedAt },
-      },
-      select: { id: true, openedByUserId: true, openedAt: true },
-      orderBy: { openedAt: "desc" },
-    });
-    if (!newerCurrentOpen) return;
-
-    this.logger.warn(
-      `cash.session.legacy_open_requires_review company=${companyId} userId=${userId} ` +
-        `session=${session.id} sessionBusinessDate=${session.businessDate ?? "null"} ` +
-        `currentBusinessDate=${businessDate} newerOpen=${newerCurrentOpen.id} context=${context}`,
-    );
-    throw new ConflictException({
-      code: "CASH_SESSION_REQUIRES_REVIEW",
-      errorCode: "CASH_SESSION_REQUIRES_REVIEW",
-      message:
-        "Este turno abierto necesita revisión antes de operar. Contacta a un administrador.",
-    });
   }
 
   private emitCashEvent(

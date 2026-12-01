@@ -290,6 +290,13 @@ remain authoritative.
 - Reports and daily cash boundaries: business days run from
   `00:00:00 America/Santo_Domingo` inclusive to the next business midnight
   exclusive, then those bounds are converted to UTC for database queries.
+- Cash shifts have a fixed 24-hour operating window from `openedAt`. Crossing
+  midnight does not expire a shift. At exactly 24 hours, new operations are
+  blocked; reading, reconciliation and manual closing remain available. The
+  original shift identity/business date and each operation's actual timestamp
+  remain unchanged. Offline replay validates `occurredAt`, not arrival time.
+  State, opening an already active shift, administrative expired-shift lists and
+  checkout must use this same window. Environment overrides cannot change it.
 - Network: API timestamps must be ISO 8601 with `Z` or an explicit offset.
   Ambiguous timestamps without timezone must not be introduced.
 - Manual offsets such as subtracting four hours are not allowed; use the

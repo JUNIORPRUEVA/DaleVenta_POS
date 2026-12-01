@@ -106,7 +106,7 @@ describe("SalesService UoM decimal foundation", () => {
       cashSession: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date(Date.now() - 60_000) }),
       },
       $transaction: jest.fn((callback) =>
         callback({
@@ -300,7 +300,7 @@ describe("SalesService UoM decimal foundation", () => {
       cashSession: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date("2026-08-30T12:00:00Z") }),
       },
       $transaction: jest.fn((callback) =>
         callback({

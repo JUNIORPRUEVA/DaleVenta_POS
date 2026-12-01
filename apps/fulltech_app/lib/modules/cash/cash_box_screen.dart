@@ -345,11 +345,11 @@ class _CashUnverifiedBanner extends StatelessWidget {
   }
 }
 
-/// Aviso de turno vencido: hay un turno abierto de un día comercial anterior.
+/// Aviso de turno vencido al alcanzar las 24 horas desde su apertura.
 ///
 /// El turno se puede cerrar (la acción "Cerrar turno" del panel activo queda
-/// disponible) pero NO se debe operar con él: las ventas y movimientos de hoy
-/// deben ir a un turno del día actual.
+/// disponible) pero NO se debe operar con él: las ventas y movimientos nuevos
+/// necesitan otro turno.
 class _CashStaleShiftBanner extends StatelessWidget {
   const _CashStaleShiftBanner();
 
@@ -366,8 +366,8 @@ class _CashStaleShiftBanner extends StatelessWidget {
           SizedBox(width: 8),
           Flexible(
             child: Text(
-              'Tienes un turno abierto de un día anterior. Ciérralo para '
-              'poder abrir el turno de hoy.',
+              'Tu turno alcanzó las 24 horas. Ciérralo para '
+              'poder abrir uno nuevo.',
               style: TextStyle(
                 color: Color(0xFF7A4D04),
                 fontSize: 12.5,

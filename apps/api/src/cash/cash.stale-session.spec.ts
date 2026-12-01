@@ -305,6 +305,30 @@ afterEach(() => {
 });
 
 describe("gateState · turno vencido consultable (D3)", () => {
+  it("unifica estado, apertura idempotente y lista admin para un turno nocturno", async () => {
+    jest.useFakeTimers().setSystemTime(new Date("2026-12-01T06:00:00Z"));
+    try {
+      const openedAt = new Date("2026-11-30T15:00:00Z");
+      const db = makeDb([makeSession({ id: FRESH_SESSION, openedAt, businessDate: "2026-11-30" })]);
+      const { service } = buildService(db);
+      const state = await service.gateState(CASHIER as never);
+      expect(state).toMatchObject({ canOperate: true, staleBusinessDate: false, requiresClosure: false });
+      expect(state.activeSession?.shiftId).toBe(FRESH_SESSION);
+      const reopened = await service.startSession(CASHIER as never, { openingAmount: 0 });
+      expect(reopened.shiftId).toBe(FRESH_SESSION);
+      expect((await service.staleSessions(ADMIN as never)).items).toEqual([]);
+
+      jest.setSystemTime(new Date("2026-12-01T15:00:00Z"));
+      const expired = await service.gateState(CASHIER as never);
+      expect(expired).toMatchObject({ canOperate: false, requiresClosure: true });
+      expect(expired.activeSession?.shiftId).toBe(FRESH_SESSION);
+      expect((await service.staleSessions(ADMIN as never)).items.map((s) => s.shiftId)).toEqual([FRESH_SESSION]);
+      await expect(service.startSession(CASHIER as never, { openingAmount: 0 })).rejects.toBeInstanceOf(ConflictException);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("devuelve 200 con el turno vencido marcado y sin permitir operar", async () => {
     const { openedAt, businessDate } = staleDates();
     const db = makeDb([

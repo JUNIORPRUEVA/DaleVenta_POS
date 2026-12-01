@@ -86,7 +86,7 @@ export class CashController {
     );
   }
 
-  /** Turnos abiertos de días comerciales anteriores (sólo ADMIN). */
+  /** Turnos abiertos cuya vigencia de 24 horas venció (sólo ADMIN). */
   @Get('sessions/stale')
   @Roles(Role.ADMIN)
   staleSessions(@Req() req: Request) {

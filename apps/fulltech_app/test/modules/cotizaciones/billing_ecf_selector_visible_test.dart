@@ -131,7 +131,7 @@ class _OpenCash implements CashRepository {
   Future<CashGateState> state() async => load != null ? await load!() : gate ?? CashGateState(
     businessDate: '2026-11-21', canOperate: true,
     activeSession: !open ? null : ActiveCashSession(userId: 'selector-test-user',
-      shiftId: 'local-test-shift', openedAt: DateTime.utc(2026, 11, 21),
+      shiftId: 'local-test-shift', openedAt: DateTime.now().toUtc().subtract(const Duration(hours: 1)),
       status: 'OPEN', userName: 'Prueba', businessDate: '2026-11-21'),
   );
 
@@ -513,7 +513,7 @@ void main() {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(find.text('Cierra el turno anterior y abre uno nuevo antes de cobrar.'), findsOneWidget);
+    expect(find.text('Cierra el turno vencido y abre uno nuevo antes de cobrar.'), findsOneWidget);
     expect(find.text('Cobrar y facturar'), findsNothing);
     expect(requests.where((r) => r.method == 'POST'), isEmpty);
     expect(tester.takeException(), isNull);

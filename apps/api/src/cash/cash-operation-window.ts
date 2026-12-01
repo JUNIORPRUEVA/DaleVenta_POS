@@ -12,9 +12,9 @@ import { currentBusinessDay } from "../common/utils/business-time.util";
  *
  * Regla financiera
  * ----------------
- * Una operación sólo puede imputarse a un turno si ocurrió DENTRO de la vida
- * del turno y dentro de su día comercial o, como máximo, del día comercial
- * inmediatamente siguiente (un turno nocturno cruza exactamente una medianoche).
+ * Una operación sólo puede imputarse a un turno si ocurrió DENTRO de su vida
+ * y antes de cumplir 24 horas desde la apertura. La fecha comercial se conserva
+ * como dato del cierre; cambiar de fecha no invalida un turno vigente.
  *
  * Por qué no se usa la fecha de recepción
  * --------------------------------------
@@ -27,20 +27,18 @@ import { currentBusinessDay } from "../common/utils/business-time.util";
  * ---------------------------------------------
  * `businessDate` es un día calendario (America/Santo_Domingo): un turno puede
  * abrirse 23:50 y vender 00:10 del día siguiente. Para que ese caso real siga
- * funcionando se acepta el día comercial siguiente, pero se acota la duración
- * total del turno a `CASH_SHIFT_MAX_SPAN_HOURS` (24h por defecto) porque un
+ * funcionando se acota la duración total a 24 horas desde su apertura porque un
  * turno de POS no puede durar legítimamente más de un día completo. Con 24h y
  * `occurredAt >= openedAt`, la fecha de la operación sólo puede ser la del
- * turno o la del día siguiente, así que ambas reglas se refuerzan:
+ * turno o la del día siguiente; no hace falta otra barrera por calendario:
  *
  *   - un turno de 3 días (turno "zombi") rechaza cualquier operación nueva;
  *   - un turno nocturno normal (22:00 → 03:00) sigue operando sin cambios.
  *
- * El valor es configurable por entorno y tiene un techo duro de 72h para que
- * una mala configuración no reabra el defecto.
+ * La vigencia es fija: ni el entorno ni un cambio de fecha la modifican.
  */
 export const CASH_SHIFT_MAX_SPAN_HOURS_DEFAULT = 24;
-export const CASH_SHIFT_MAX_SPAN_HOURS_CEILING = 72;
+export const CASH_SHIFT_MAX_SPAN_HOURS_CEILING = 24;
 export const CASH_SHIFT_CLOCK_SKEW_MINUTES_DEFAULT = 5;
 export const CASH_SHIFT_CLOCK_SKEW_MINUTES_CEILING = 30;
 
@@ -60,14 +58,10 @@ export type ShiftWindowSession = {
 };
 
 export function resolveShiftMaxSpanHours(
-  env: NodeJS.ProcessEnv = process.env,
+  _env: NodeJS.ProcessEnv = process.env,
 ): number {
-  const raw = `${env.CASH_SHIFT_MAX_SPAN_HOURS ?? ""}`.trim();
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return CASH_SHIFT_MAX_SPAN_HOURS_DEFAULT;
-  }
-  return Math.min(parsed, CASH_SHIFT_MAX_SPAN_HOURS_CEILING);
+  // Se conserva la firma por compatibilidad; la política ya no es configurable.
+  return CASH_SHIFT_MAX_SPAN_HOURS_DEFAULT;
 }
 
 export function addDaysToDateOnly(dateText: string, days: number): string {  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText.trim());
@@ -110,6 +104,7 @@ export function resolveClockSkewMs(env: NodeJS.ProcessEnv = process.env): number
 export function evaluateShiftOperationWindow(input: {
   occurredAt: Date;
   session: ShiftWindowSession;
+  /** Legacy: se acepta por compatibilidad, pero no cambia las 24 horas. */
   maxSpanHours?: number;
   env?: NodeJS.ProcessEnv;
 }): ShiftWindowVerdict {
@@ -128,24 +123,12 @@ export function evaluateShiftOperationWindow(input: {
     session.openedAt instanceof Date &&
     !Number.isNaN(session.openedAt.getTime());
 
-  // `openedAt` es NOT NULL en la base de datos, así que en producción siempre
-  // existe. Si un llamador no lo trae (consulta parcial o mock), se degrada a
-  // la comparación de día comercial y, si tampoco hay fecha, no se bloquea.
+  // Sin una apertura válida no puede acreditarse la vigencia de 24 horas.
   if (!openedAtValid) {
-    const fallbackDate = session.businessDate;
-    if (!fallbackDate) return { allowed: true };
-    const operationDate = businessDateOf(occurredAt);
-    const allowed = new Set([
-      fallbackDate,
-      addDaysToDateOnly(fallbackDate, 1),
-    ]);
-    if (allowed.has(operationDate)) return { allowed: true };
     return {
       allowed: false,
       code: "CASH_SESSION_STALE",
-      reason:
-        "Este turno es de un día anterior y ya no puede recibir operaciones. " +
-        "Ciérralo y abre un turno nuevo.",
+      reason: "No se pudo verificar la fecha de apertura del turno. Revisa su estado antes de operar.",
     };
   }
 
@@ -172,33 +155,15 @@ export function evaluateShiftOperationWindow(input: {
     };
   }
 
-  const maxSpanHours =
-    input.maxSpanHours ?? resolveShiftMaxSpanHours(input.env ?? process.env);
+  const maxSpanHours = resolveShiftMaxSpanHours();
   const spanHours =
     (occurredAt.getTime() - session.openedAt.getTime()) / 3_600_000;
-  if (spanHours > maxSpanHours) {
+  if (spanHours >= maxSpanHours) {
     return {
       allowed: false,
       code: "CASH_SESSION_STALE",
       reason:
-        "Este turno es de un día anterior y ya no puede recibir operaciones. " +
-        "Ciérralo y abre un turno nuevo.",
-    };
-  }
-
-  const sessionBusinessDate =
-    session.businessDate ?? businessDateOf(session.openedAt);
-  const operationBusinessDate = businessDateOf(occurredAt);
-  const allowedDates = new Set([
-    sessionBusinessDate,
-    addDaysToDateOnly(sessionBusinessDate, 1),
-  ]);
-  if (!allowedDates.has(operationBusinessDate)) {
-    return {
-      allowed: false,
-      code: "CASH_SESSION_STALE",
-      reason:
-        "Este turno es de un día anterior y ya no puede recibir operaciones. " +
+        "Este turno alcanzó las 24 horas y ya no puede recibir operaciones. " +
         "Ciérralo y abre un turno nuevo.",
     };
   }

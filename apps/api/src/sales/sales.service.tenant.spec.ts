@@ -329,6 +329,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const prisma = {
@@ -388,6 +389,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const prisma = {
@@ -425,6 +427,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const prisma = {
@@ -468,6 +471,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const prisma = {
@@ -547,6 +551,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const returned = {
@@ -711,6 +716,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const updatedSale = { id: "sale-credit", items: [] };
@@ -776,6 +782,7 @@ describe("SalesService tenant isolation", () => {
       companyId: user.companyId,
       openedByUserId: user.id,
       status: "OPEN",
+      openedAt: new Date(Date.now() - 60_000),
       closedAt: null,
     };
     const prisma = {

@@ -219,7 +219,7 @@ function buildReturnHarness(
     cashSession: {
       findFirst: jest
         .fn()
-        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date("2026-09-04T10:00:00Z") }),
     },
     client: { findFirst: jest.fn() },
     company: {
@@ -282,7 +282,7 @@ describe("SalesService quick sale (sin inventario) cancel/return", () => {
       cashSession: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date(Date.now() - 60_000) }),
       },
       $transaction: jest.fn((callback: any) =>
         callback({
@@ -687,7 +687,7 @@ describe("SalesService quick sale (sin inventario) cancel/return", () => {
       cashSession: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date("2026-09-04T10:00:00Z") }),
       },
       $transaction: jest.fn((callback: any) =>
         callback({
