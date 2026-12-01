@@ -70,7 +70,7 @@ void main() {
       },
     );
 
-    test('la empresa piloto ve la entrada aunque su e-CF esté desactivado', () {
+    test('la elegibilidad del asistente no muestra un módulo desactivado', () {
       final titles = _titles(
         buildAppNavigationSections(
           _user(),
@@ -80,8 +80,48 @@ void main() {
         ),
       );
 
-      // Preparar la certificación no depende de tener la emisión activada.
-      expect(titles, contains('Facturación electrónica'));
+      expect(titles, isNot(contains('Facturación electrónica')));
+    });
+
+    test(
+      'activar y desactivar e-CF solo cambia su entrada, con o sin piloto',
+      () {
+        for (final pilot in [false, true]) {
+          List<String> navigation(bool enabled) => _titles(
+            buildAppNavigationSections(
+              _user(),
+              multiWarehouseEnabled: true,
+              ecfEnabled: enabled,
+              ecfPilotEligible: pilot,
+            ),
+          );
+          final original = navigation(false);
+          final active = navigation(true);
+          expect(
+            active.where((title) => title == 'Facturación electrónica'),
+            hasLength(1),
+          );
+          expect(
+            active
+                .where((title) => title != 'Facturación electrónica')
+                .toList(),
+            original,
+          );
+          expect(navigation(false), original);
+        }
+      },
+    );
+
+    test('la elegibilidad no expone el módulo sin una sesión de usuario', () {
+      expect(
+        buildAppNavigationSections(
+          null,
+          multiWarehouseEnabled: true,
+          ecfEnabled: true,
+          ecfPilotEligible: true,
+        ),
+        isEmpty,
+      );
     });
 
     test('con e-CF activado la entrada sigue apareciendo como antes', () {

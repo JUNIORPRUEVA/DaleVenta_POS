@@ -56,9 +56,8 @@ List<AppNavigationSection> buildAppNavigationSections(
   // electrónica y el menú queda exactamente como un POS tradicional.
   bool ecfEnabled = false,
 
-  /// Piloto de certificación: el backend confirmó que ESTA empresa puede
-  /// preparar su certificación aunque la emisión siga desactivada. Ya incluye
-  /// la comprobación de permiso, así que aquí no se vuelve a evaluar.
+  /// Elegibilidad del asistente, conservada por compatibilidad de los callers.
+  /// No sustituye la activación explícita del módulo por la empresa.
   bool ecfPilotEligible = false,
 }) {
   bool canOrAuthorize(AppPermission _) {
@@ -235,8 +234,7 @@ List<AppNavigationSection> buildAppNavigationSections(
         // `false`, así que un fallo de red nunca deja el módulo a la vista.
         // Activar el módulo NO autoriza emisión real: eso sigue detrás de las
         // compuertas fiscales del backend.
-        if ((ecfEnabled && canOrAuthorize(AppPermission.viewEcfDocuments)) ||
-            ecfPilotEligible)
+        if (ecfEnabled && canOrAuthorize(AppPermission.viewEcfDocuments))
           const AppNavigationItem(
             icon: Icons.receipt_long_outlined,
             appIcon: AppIcons.receipt,
