@@ -167,7 +167,12 @@ void main() {
     ApiOfflineCircuitState? offlineCircuitState,
   }) {
     final dio = Dio(BaseOptions(baseUrl: 'https://example.test'))
-      ..httpClientAdapter = _FakeHttpClientAdapter(handler);
+      ..httpClientAdapter = _FakeHttpClientAdapter((options) async {
+        if (options.method == 'GET' && options.path == '/health') {
+          return _jsonResponse({'status': 'ok'}, 200);
+        }
+        return handler(options);
+      });
     return CashRepository(
       dio,
       SyncQueueService(store, scopeResolver: () async => scope),
