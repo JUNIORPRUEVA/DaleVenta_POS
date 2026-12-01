@@ -76,9 +76,12 @@ class CashRepository {
     OfflineStore? offlineStore,
     ApiOfflineCircuitState? offlineCircuitState,
     TokenStorage? tokenStorage,
+    OfflineEmergencyPolicy? offlineEmergencyPolicy,
   }) : _offlineStore = offlineStore ?? _syncQueue.store,
        _offlineCircuitState = offlineCircuitState,
-       _tokenStorage = tokenStorage ?? TokenStorage();
+       _tokenStorage = tokenStorage ?? TokenStorage(),
+       _offlineEmergencyPolicy =
+           offlineEmergencyPolicy ?? OfflineEmergencyPolicy();
 
   final Dio _dio;
   final SyncQueueService _syncQueue;
@@ -86,7 +89,9 @@ class CashRepository {
   final ApiOfflineCircuitState? _offlineCircuitState;
   final LocalJsonCache _cache = LocalJsonCache();
   final TokenStorage _tokenStorage;
+  final OfflineEmergencyPolicy _offlineEmergencyPolicy;
   bool _handlersRegistered = false;
+  bool _openingInProgress = false;
 
   /// `true` si la última llamada a [state] cayó a la caché local por un fallo
   /// de red transitorio. Los consumidores NO deben tratar ese estado como un
@@ -110,8 +115,16 @@ class CashRepository {
           'Esta apertura antigua no contiene autorización y fecha comprobables. Conserva el turno y solicita revisión administrativa.',
         );
       }
+      final openingAmount = _requiredReplayAmount(payload['openingAmount']);
+      if (!await _serverReachableForOpening()) {
+        throw DioException.connectionError(
+          requestOptions: RequestOptions(path: ApiRoutes.cashOpenSession),
+          reason: 'El servicio de caja continúa sin conexión.',
+        );
+      }
+      await _assertCurrentOwner();
       final session = await _openSessionRemote(
-        openingAmount: _requiredReplayAmount(payload['openingAmount']),
+        openingAmount: openingAmount,
         note: payload['note']?.toString(),
         clientSessionId: payload['clientSessionId']?.toString(),
         openedAt: payload['openedAt']?.toString(),
@@ -313,9 +326,21 @@ class CashRepository {
   Future<ActiveCashSession> openSession({
     required double openingAmount,
     String? note,
-  }) => _withCurrentOwner(
-    () => _openSession(openingAmount: openingAmount, note: note),
-  );
+  }) async {
+    if (_openingInProgress) {
+      throw ApiException(
+        'Ya se está comprobando la apertura de caja. Espera su resultado.',
+      );
+    }
+    _openingInProgress = true;
+    try {
+      return await _withCurrentOwner(
+        () => _openSession(openingAmount: openingAmount, note: note),
+      );
+    } finally {
+      _openingInProgress = false;
+    }
+  }
 
   Future<T> _withCurrentOwner<T>(Future<T> Function() body) =>
       UpdateCriticalOperationGate.instance.run(
@@ -419,6 +444,34 @@ class CashRepository {
         'Hay un cierre de turno pendiente de sincronizar. Espera a que se confirme antes de abrir otro turno.',
       );
     }
+    if (!kIsWeb) {
+      final scope = OperationScope.current;
+      final active = await _syncQueue.captureScope();
+      final companyId = scope?.companyId ?? active?.companyId;
+      final userId = scope?.userId ?? active?.userId;
+      if ((companyId ?? '').isEmpty || (userId ?? '').isEmpty) {
+        throw ApiException('Vuelve a iniciar sesión antes de abrir caja.');
+      }
+      final pending = await _offlineStore.listPendingActions(
+        companyId: companyId,
+        userId: userId,
+        limit: null,
+      );
+      if (pending.any(
+        (row) =>
+            row.type == _openSyncType &&
+            row.status != 'review_resolved' &&
+            row.status != 'failed',
+      )) {
+        throw ApiException(
+          'Hay una apertura pendiente de comprobar. Revisa el turno o el Centro de recuperación antes de abrir otro.',
+        );
+      }
+    }
+    // La comprobación no muta caja. Un fallo aquí permite decidir el camino
+    // offline; un fallo DESPUÉS del POST deja un resultado incierto, no otro turno.
+    final online = await _serverReachableForOpening();
+    await _assertCurrentOwner();
     // Identidad generada por el cliente para el turno que se está abriendo.
     // Permite que un turno abierto OFFLINE tenga una identidad real (UUID) que
     // el cierre offline pueda referenciar, y hace la apertura idempotente si el
@@ -433,15 +486,22 @@ class CashRepository {
     final userId = owner?.userId ?? activeOwner?.userId ?? actor?.id ?? '';
     final headers = await ClientTelemetryHeaders.instance.headers();
     final device = headers['x-client-device-id'] ?? '';
-    final authorization = await OfflineEmergencyPolicy()
-        .cashOpeningAuthorization(
-          companyId: companyId,
-          userId: userId,
-          deviceFingerprint: device,
-          deviceOpenedAt: deviceOpenedAt,
-        );
+    final authorization = online
+        ? null
+        : await _offlineEmergencyPolicy.cashOpeningAuthorization(
+            companyId: companyId,
+            userId: userId,
+            deviceFingerprint: device,
+            deviceOpenedAt: deviceOpenedAt,
+          );
     final permit = authorization?.permit;
     final openedAt = authorization?.openedAt ?? deviceOpenedAt;
+    if (!online && (kIsWeb || permit == null)) {
+      throw ApiException(
+        'No se puede abrir caja sin conexión con la autorización disponible. Conecta este equipo e inténtalo de nuevo.',
+      );
+    }
+    await _assertCurrentOwner();
     final attempt = await _reserveCashAttempt(
       _openSyncType,
       '$_openSyncType:$clientSessionId',
@@ -454,14 +514,51 @@ class CashRepository {
         if (note != null) 'note': note,
       },
     );
+    if (!online) {
+      final local = ActiveCashSession(
+        userId: userId,
+        shiftId: clientSessionId,
+        openedAt: openedAt,
+        status: 'OPEN',
+        userName: 'Caja offline',
+        businessDate: businessDateKey(openedAt),
+      );
+      lastStateFromCache = true;
+      await _syncQueue.enqueue(
+        id: '$_openSyncType:$clientSessionId',
+        type: _openSyncType,
+        scope: 'cash',
+        entityType: 'cash_session',
+        entityId: clientSessionId,
+        idempotencyKey: '$_openSyncType:$clientSessionId',
+        requireDatabase: true,
+        createdAt: attempt?.createdAt ?? openedAt,
+        cacheKey: await _cache.storageKeyFor(_activeSessionCacheKey),
+        cachePayload: {
+          'activeSession': _activeSessionToJson(local),
+          'businessDate': local.businessDate,
+          'canOperate': true,
+          'openingAmount': openingAmount,
+          'fromCache': true,
+        },
+        payload: {
+          'openingAmount': openingAmount,
+          'note': note,
+          'clientSessionId': clientSessionId,
+          'openedAt': openedAt.toIso8601String(),
+          'offlineOpenPermit': permit,
+          'deviceFingerprint': device,
+        },
+      );
+      await _assertCurrentOwner();
+      return local;
+    }
     try {
+      await _assertCurrentOwner();
       final session = await _openSessionRemote(
         openingAmount: openingAmount,
         note: note,
         clientSessionId: clientSessionId,
-        openedAt: permit == null ? null : openedAt.toIso8601String(),
-        offlineOpenPermit: permit,
-        deviceFingerprint: permit == null ? null : device,
       );
       lastStateFromCache = false;
       await _cache.writeMap(_activeSessionCacheKey, {
@@ -480,77 +577,52 @@ class CashRepository {
         throw ApiException(_message(e.response?.data, 'No se pudo abrir caja'));
       }
       await _assertCurrentOwner();
-      if (permit == null) {
-        // An interrupted POST could already have opened the server shift. Keep
-        // its identity even when this device has no reconstructible permit.
-        final now = DateTime.now().toUtc();
-        await _offlineStore.putPendingAction(
-          PendingSyncAction(
-            id: '$_openSyncType:$clientSessionId',
-            type: _openSyncType,
-            scope: 'cash',
-            companyId: companyId,
-            userId: userId,
-            entityId: clientSessionId,
-            idempotencyKey: '$_openSyncType:$clientSessionId',
-            payload: {
-              'openingAmount': openingAmount,
-              'clientSessionId': clientSessionId,
-              'openedAt': openedAt.toIso8601String(),
-              'deviceFingerprint': device,
-            },
-            status: 'requires_action',
-            permanent: true,
-            attempts: 1,
-            createdAt: now,
-            updatedAt: now,
-            error:
-                'No se pudo comprobar la autorización de esta apertura. Revisa su resultado antes de repetirla.',
-          ),
-          requireDatabase: true,
-        );
-        await _syncQueue.refreshStats();
+      // El registro durable original permanece requires_action. No se convierte
+      // un POST incierto en apertura offline ni se reintenta con otra identidad.
+      throw ApiException(
+        'No se pudo confirmar la apertura. Revisa el turno original en el Centro de recuperación antes de repetirla.',
+      );
+    }
+  }
+
+  Future<bool> _serverReachableForOpening() async {
+    try {
+      final response = await _dio.get<dynamic>(
+        '/health',
+        options: Options(
+          sendTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 3),
+          extra: const {
+            'skipLoader': true,
+            'skipConnectivityCheck': true,
+            'disableOfflineFastFail': true,
+            'disableOfflineCache': true,
+            'disableRetry': true,
+          },
+        ),
+      );
+      if (response.data is! Map || (response.data as Map)['status'] != 'ok') {
         throw ApiException(
-          'No podemos confirmar esta apertura sin conexión. Quedó guardada para revisión. Conecta el equipo antes de abrir otro turno.',
+          'No se pudo verificar el servicio de caja. Inténtalo de nuevo.',
         );
       }
-      final local = ActiveCashSession(
-        userId: userId,
-        shiftId: clientSessionId,
-        openedAt: openedAt,
-        status: 'OPEN',
-        userName: 'Caja offline',
-        businessDate: businessDateKey(openedAt),
+      return true;
+    } on DioException catch (error) {
+      // Un 5xx del GET no pudo crear un turno. Puede usarse el permiso offline;
+      // un 5xx del POST, en cambio, sigue siendo un resultado incierto.
+      if ((error.response?.statusCode ?? 0) >= 500) return false;
+      if (error.response == null &&
+          const {
+            DioExceptionType.connectionError,
+            DioExceptionType.connectionTimeout,
+            DioExceptionType.sendTimeout,
+            DioExceptionType.receiveTimeout,
+          }.contains(error.type)) {
+        return false;
+      }
+      throw ApiException(
+        'No se pudo verificar el servicio de caja. Inténtalo de nuevo.',
       );
-      final cachedSession = {
-        'activeSession': _activeSessionToJson(local),
-        'businessDate': local.businessDate,
-        'canOperate': true,
-        'openingAmount': openingAmount,
-        'fromCache': true,
-      };
-      lastStateFromCache = true;
-      await _syncQueue.enqueue(
-        id: '$_openSyncType:$clientSessionId',
-        type: _openSyncType,
-        scope: 'cash',
-        entityType: 'cash_session',
-        entityId: clientSessionId,
-        idempotencyKey: '$_openSyncType:$clientSessionId',
-        requireDatabase: true,
-        createdAt: attempt?.createdAt ?? openedAt,
-        cacheKey: await _cache.storageKeyFor(_activeSessionCacheKey),
-        cachePayload: cachedSession,
-        payload: {
-          'openingAmount': openingAmount,
-          'note': note,
-          'clientSessionId': clientSessionId,
-          'openedAt': openedAt.toIso8601String(),
-          'offlineOpenPermit': permit,
-          'deviceFingerprint': device,
-        },
-      );
-      return local;
     }
   }
 
@@ -565,6 +637,7 @@ class CashRepository {
     try {
       final res = await _dio.post(
         ApiRoutes.cashOpenSession,
+        options: Options(extra: const {'disableRetry': true}),
         data: {
           'openingAmount': openingAmount,
           if ((note ?? '').trim().isNotEmpty) 'note': note!.trim(),

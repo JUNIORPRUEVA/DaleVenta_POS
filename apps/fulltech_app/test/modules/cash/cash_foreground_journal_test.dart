@@ -58,6 +58,15 @@ void main() {
     posts = 0;
     dio = Dio()
       ..httpClientAdapter = _Adapter((request) async {
+        if (request.method == 'GET' && request.path == '/health') {
+          return ResponseBody.fromString(
+            '{"status":"ok"}',
+            200,
+            headers: {
+              Headers.contentTypeHeader: [Headers.jsonContentType],
+            },
+          );
+        }
         posts++;
         final before = await actions();
         expect(
