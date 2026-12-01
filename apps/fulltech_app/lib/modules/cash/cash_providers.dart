@@ -45,11 +45,11 @@ final cashStateUnverifiedProvider = StateProvider<bool>((ref) => false);
 final cashStateRequiresReviewProvider = StateProvider<bool>((ref) => false);
 final cashStateReviewMessageProvider = StateProvider<String?>((ref) => null);
 
-/// `true` cuando el turno abierto es de un día comercial anterior.
+/// `true` cuando venció la ventana operativa de 24 horas del turno.
 ///
 /// El servidor lo devuelve para poder CERRARLO (antes respondía 409 y el
 /// usuario quedaba sin acción). La UI muestra el aviso y permite cerrar, pero
-/// nunca presentar el turno como operativo para hoy.
+/// nunca presentar el turno vencido como operativo.
 final cashStateStaleShiftProvider = StateProvider<bool>((ref) => false);
 
 class ActiveCashSessionController
@@ -147,7 +147,11 @@ class ActiveCashSessionController
       if (!_canApplyRefresh(generation)) return;
       _markCashStateRequiresReview(gate.requiresReview, gate.reviewMessage);
       if (!_canApplyRefresh(generation)) return;
-      _markCashStateStaleShift(gate.staleBusinessDate || gate.requiresClosure);
+      _markCashStateStaleShift(
+        gate.staleBusinessDate || gate.requiresClosure ||
+            (gate.activeSession != null &&
+                !gate.activeSession!.isWithinOperationWindow()),
+      );
       if (!_canApplyRefresh(generation)) return;
       _invalidateCashReadsAfterRefresh();
       debugPrint('[CashController] refresh complete');

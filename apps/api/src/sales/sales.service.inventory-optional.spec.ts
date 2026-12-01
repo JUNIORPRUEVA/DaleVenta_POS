@@ -136,7 +136,7 @@ function buildCreateHarness(options: {
     cashSession: {
       findFirst: jest
         .fn()
-        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date(Date.now() - 60_000) }),
     },
     $transaction: jest.fn((callback) =>
       callback({
@@ -606,7 +606,7 @@ describe("SalesService optional inventory tracking", () => {
       cashSession: {
         findFirst: jest
           .fn()
-          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+          .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date("2026-09-04T10:00:00Z") }),
       },
       $transaction: jest.fn((callback) =>
         callback({

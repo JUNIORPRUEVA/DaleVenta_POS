@@ -272,6 +272,25 @@ void main() {
     await tester.pump(const Duration(seconds: 11));
   }
 
+  for (final hours in [15, 25]) {
+    testWidgets('indicador y cierre respetan la ventana de 24h: $hours horas', (tester) async {
+      final repository = repositoryWith((options) async => _jsonResponse({
+        ..._stateWithOpenShift(),
+        'activeSession': {
+          ...(_stateWithOpenShift()['activeSession'] as Map),
+          'openedAt': DateTime.now().toUtc().subtract(Duration(hours: hours)).toIso8601String(),
+        },
+      }, 200));
+      await pumpTurnMenu(tester, repository);
+      expect(find.text(hours == 15 ? 'Abierto' : 'Vencido'), findsOneWidget);
+      await openTurnMenu(tester);
+      expect(find.text('Cerrar turno'), findsOneWidget);
+      expect(find.text('Turno vencido'), hours == 25 ? findsOneWidget : findsNothing);
+      expect(tester.takeException(), isNull);
+      await unmountTree(tester);
+    });
+  }
+
   testWidgets('turno cerrado: el menú muestra SOLO "Abrir turno" y '
       '"Historial de caja", en ese orden', (tester) async {
     await pumpTurnMenu(tester, noOpenShiftRepository());
@@ -550,7 +569,13 @@ void main() {
     final repository = repositoryWith((options) async {
       if (options.path == '/cash/state') {
         return _jsonResponse(
-          opened ? _stateWithOpenShift() : _stateWithoutOpenShift(),
+          opened ? {
+            ..._stateWithOpenShift(),
+            'activeSession': {
+              ...(_stateWithOpenShift()['activeSession'] as Map),
+              'openedAt': DateTime.now().toUtc().toIso8601String(),
+            },
+          } : _stateWithoutOpenShift(),
           200,
         );
       }

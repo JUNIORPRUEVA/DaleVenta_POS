@@ -356,16 +356,15 @@ class CashTurnMenuButton extends ConsumerWidget {
                   'el servidor y se actualizará al recuperar conexión.',
             ),
           ),
-        // ─────────────────── TURNO DE OTRO DÍA ───────────────────
-        // Aviso antes de vender: el turno abierto no admite operaciones del
-        // día hasta cerrarlo. La acción de cierre está justo debajo.
+        // Turno vencido: ya no admite operaciones nuevas. La acción de cierre
+        // sigue disponible justo debajo; no se cierra automáticamente.
         if (staleShift && !requiresReview)
           const PopupMenuItem(
             enabled: false,
             padding: EdgeInsets.zero,
             child: _TurnMenuNotice(
               icon: Icons.event_busy_rounded,
-              label: 'Turno de otro día',
+              label: 'Turno vencido',
               helpText:
                   'Cierra este turno y abre uno nuevo para poder facturar.',
             ),
@@ -527,7 +526,7 @@ class CashTurnMenuButton extends ConsumerWidget {
             requiresReview ? 'Revisar turno' :
             session.isLoading ? 'Cargando turno' :
             (session.hasError || unverified) ? 'Sin verificar' :
-            staleShift ? 'Turno anterior' : active != null ? 'Turno abierto' : 'Turno cerrado',
+            staleShift ? 'Turno vencido' : active != null ? 'Turno abierto' : 'Turno cerrado',
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
               color: Colors.white, fontWeight: FontWeight.w600),
           ),
@@ -614,7 +613,7 @@ class _TurnTopbarButtonState extends State<_TurnTopbarButton>
     final borderColor = open
         ? const Color(0xFF9FB6C8)
         : const Color(0xFF9FB6C8);
-    final label = widget.stale ? 'Otro día' : (open ? 'Abierto' : 'Cerrado');
+    final label = widget.stale ? 'Vencido' : (open ? 'Abierto' : 'Cerrado');
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,

@@ -53,7 +53,7 @@ describe("evaluateShiftOperationWindow", () => {
     expect(verdict.allowed).toBe(false);
     if (verdict.allowed) throw new Error("unreachable");
     expect(verdict.code).toBe("CASH_SESSION_STALE");
-    expect(verdict.reason).toContain("día anterior");
+    expect(verdict.reason).toContain("24 horas");
   });
 
   it("permite el turno nocturno que cruza medianoche (23:50 → 00:10)", () => {
@@ -170,17 +170,46 @@ describe("evaluateShiftOperationWindow", () => {
     expect(late.allowed).toBe(false);
   });
 
-  it("la ventana es configurable con techo duro de 72h", () => {
+  it("la vigencia es fija de 24h, sin overrides del entorno", () => {
     expect(resolveShiftMaxSpanHours({} as NodeJS.ProcessEnv)).toBe(24);
     expect(
       resolveShiftMaxSpanHours({ CASH_SHIFT_MAX_SPAN_HOURS: "12" } as never),
-    ).toBe(12);
+    ).toBe(24);
     expect(
       resolveShiftMaxSpanHours({ CASH_SHIFT_MAX_SPAN_HOURS: "999" } as never),
     ).toBe(CASH_SHIFT_MAX_SPAN_HOURS_CEILING);
     expect(
       resolveShiftMaxSpanHours({ CASH_SHIFT_MAX_SPAN_HOURS: "abc" } as never),
     ).toBe(24);
+  });
+
+  it("vence exactamente a las 24h y ningún override lo prolonga", () => {
+    const openedAt = at("2026-11-30T15:00:00Z");
+    for (const elapsed of [DAY, DAY + 1, DAY * 2]) {
+      expect(evaluateShiftOperationWindow({
+        occurredAt: new Date(openedAt.getTime() + elapsed),
+        session: { openedAt, businessDate: "2026-11-30" },
+        maxSpanHours: 72,
+        env: { CASH_SHIFT_MAX_SPAN_HOURS: "72" },
+      }).allowed).toBe(false);
+    }
+  });
+
+  it("LANOTABAR: de 11am a 2am mantiene el turno y su fecha original", () => {
+    const session = { openedAt: at("2026-11-30T15:00:00Z"), businessDate: "2026-11-30" };
+    expect(evaluateShiftOperationWindow({
+      occurredAt: at("2026-12-01T06:00:00Z"), session,
+    }).allowed).toBe(true);
+    expect(session.businessDate).toBe("2026-11-30");
+  });
+
+  it("rechaza aperturas ausentes o inválidas sin inferir vigencia del calendario", () => {
+    for (const openedAt of [undefined, new Date(NaN)]) {
+      expect(evaluateShiftOperationWindow({
+        occurredAt: at("2026-12-01T06:00:00Z"),
+        session: { openedAt, businessDate: "2026-12-01" } as any,
+      }).allowed).toBe(false);
+    }
   });
 
   it("suma días correctamente al cruzar fin de mes y de año", () => {

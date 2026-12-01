@@ -30,12 +30,21 @@ class ActiveCashSession {
 
   bool get isOpen => status == 'OPEN';
 
+  /// Espejo local de la ventana del backend para impedir cobros vencidos,
+  /// incluso si el último estado confirmado sigue en caché.
+  bool isWithinOperationWindow({DateTime? now}) {
+    final elapsed = (now ?? DateTime.now()).difference(openedAt);
+    return elapsed >= const Duration(minutes: -5) &&
+        elapsed < const Duration(hours: 24);
+  }
+
   factory ActiveCashSession.fromJson(Map<String, dynamic> json) {
     return ActiveCashSession(
       userId: (json['userId'] ?? '').toString(),
       cashId: json['cashId']?.toString(),
       shiftId: (json['shiftId'] ?? '').toString(),
-      openedAt: _asDate(json['openedAt']) ?? DateTime.now(),
+      openedAt: _asDate(json['openedAt']) ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       status: (json['status'] ?? '').toString(),
       userName: (json['userName'] ?? 'Usuario').toString(),
       businessDate: (json['businessDate'] ?? '').toString(),
@@ -75,16 +84,15 @@ class CashGateState {
   /// Mensaje seguro enviado por el servidor para el caso [requiresReview].
   final String? reviewMessage;
 
-  /// `true` cuando el turno abierto pertenece a un día comercial anterior al
-  /// actual. Se puede consultar y CERRAR (para eso se devuelve activeSession),
-  /// pero no operar: sustituye al 409 que dejaba al usuario sin salida.
+  /// Campo legacy: indica turno vencido por la ventana de 24 horas.
+  /// El turno sigue disponible para consultar y cerrar.
   final bool staleBusinessDate;
 
   /// `true` cuando el servidor exige cerrar ese turno antes de abrir otro.
   final bool requiresClosure;
 
   /// Sale checkout must honor the operating verdict, not just an open row.
-  /// Cached snapshots cannot authorize yesterday's shift after midnight.
+  /// La ventana local impide que un snapshot autorice cobros tras las 24 horas.
   String? checkoutBlockReason({DateTime? now}) {
     if (requiresReview) {
       return reviewMessage ?? 'Revisa el turno de caja antes de cobrar.';
@@ -94,11 +102,13 @@ class CashGateState {
     if (active == null || !active.isOpen || active.shiftId.trim().isEmpty) {
       return 'Abre un turno de caja antes de cobrar.';
     }
-    if (staleBusinessDate || requiresClosure ||
-        (fromCache && active.businessDate != businessDateKey(now ?? DateTime.now()))) {
-      return 'Cierra el turno anterior y abre uno nuevo antes de cobrar.';
+    if (staleBusinessDate || requiresClosure) {
+      return 'Cierra el turno vencido y abre uno nuevo antes de cobrar.';
     }
     if (!canOperate) return 'El turno de caja no está habilitado para cobrar.';
+    if (!active.isWithinOperationWindow(now: now)) {
+      return 'Cierra el turno vencido y abre uno nuevo antes de cobrar.';
+    }
     return null;
   }
 

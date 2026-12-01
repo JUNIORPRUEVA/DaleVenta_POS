@@ -152,7 +152,7 @@ function buildCountingHarness(products: ReturnType<typeof product>[]) {
     cashSession: {
       findFirst: jest
         .fn()
-        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null }),
+        .mockResolvedValue({ id: "cash-1", status: "OPEN", closedAt: null, openedAt: new Date(Date.now() - 60_000) }),
     },
     $transaction: jest.fn((callback: any) => callback(tx)),
   };
