@@ -56,6 +56,9 @@ void main() {
     dio = Dio()
       ..httpClientAdapter = _Adapter((request) async {
         if (requestHook != null) await requestHook!(request);
+        if (request.method == 'GET' && request.path == '/health') {
+          return {'status': 'ok'};
+        }
         if (request.path == '/sales' && request.method == 'POST') {
           financialPosts++;
         }
@@ -127,7 +130,7 @@ void main() {
     },
   );
   test(
-    'a reused cash repository records a disconnected opening under the newly authenticated owner',
+    'a reused cash repository records an interrupted opening under the newly authenticated owner',
     () async {
       final repository = container.read(cashRepositoryProvider);
       await repository.openSession(openingAmount: 0);

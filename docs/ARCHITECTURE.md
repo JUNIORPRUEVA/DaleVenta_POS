@@ -77,6 +77,24 @@ closed rows or overwriting newer evidence. Durable per-scope checkpoints respect
 Retry-After and retain permanent validation failures until their snapshot changes.
 Nothing replays a financial operation or reads another user's local queue.
 
+### Cash opening connection and recovery
+
+Cash opening connection boundary (2026-12-01): CashRepository makes an uncached,
+read-only health preflight before selecting online versus authorized offline
+opening. Normal opening sends the existing amount/note/clientSessionId contract,
+without cached offline receipt or client opening time. Offline opening journals
+the original signed receipt, device, owner and timestamp before queueing; replay
+checks real reachability and preserves those fields. In installed clients, a lost
+online POST response keeps the original requires_action journal and never becomes
+an offline shift. PWA retains its existing online-only cash-opening path; this
+change adds neither a web offline permit nor a web durable financial journal.
+An in-flight guard and the owned-scope unresolved-opening check prevent a new
+reference during uncertainty. Definitive failed attempts stay intact in recovery
+history and are never automatically replayed. Server validation, tenant scoping,
+24-hour shift policy and original daily-close barriers are unchanged. The optional
+OfflineEmergencyPolicy constructor dependency permits sealed-policy tests without
+changing the application's default policy or adding another credential store.
+
 ### Electronic sales, connection and refund recovery
 
 E31/E32 checkout persists its fiscal intent in `Sale.fiscalVoucherType` and the

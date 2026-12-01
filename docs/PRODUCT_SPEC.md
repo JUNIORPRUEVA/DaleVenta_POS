@@ -297,6 +297,18 @@ remain authoritative.
   remain unchanged. Offline replay validates `occurredAt`, not arrival time.
   State, opening an already active shift, administrative expired-shift lists and
   checkout must use this same window. Environment overrides cannot change it.
+- A fresh cash opening first checks the server through a read-only, uncached
+  health request. With connectivity, it uses normal authenticated opening and
+  server time; a cached offline receipt must not select historical opening.
+  Without connectivity (including a 5xx on the health read), installed clients
+  need their own valid offline cash-opening receipt and preserve its original
+  identity and time for synchronization. Authentication, certificate or malformed
+  health responses must not enable this fallback.
+- Loss of a financial opening POST response is an uncertain result, not evidence
+  of an offline opening. Installed clients keep its durable reference for recovery and
+  block a second opening until checked, including HTTP 408 or an unreadable
+  success response. An attempt classified as failed after a definitive rejection
+  remains in history but is not replayed or used to block a fresh opening.
 - Network: API timestamps must be ISO 8601 with `Z` or an explicit offset.
   Ambiguous timestamps without timezone must not be introduced.
 - Manual offsets such as subtracting four hours are not allowed; use the
