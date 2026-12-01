@@ -83,6 +83,12 @@ describe('LicenseProvisionalService.confirm', () => {
 });
 
 describe('LicenseProvisionalService.revert', () => {
+  // El escenario debe seguir siendo anterior al vencimiento del snapshot.
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-11-27T12:00:00.000Z') });
+  });
+  afterEach(() => { jest.useRealTimers(); });
+
   it('restaura el estado anterior cuando la licencia no se ha movido', async () => {
     const fake = fakeTx(
       {
