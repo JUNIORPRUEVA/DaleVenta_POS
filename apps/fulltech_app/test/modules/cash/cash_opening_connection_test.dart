@@ -35,6 +35,7 @@ void main() {
   late List<RequestOptions> reads, posts;
   late String activeCompany, activeUser;
   DioExceptionType? healthException;
+  DioExceptionType? postException;
   Completer<void>? healthGate;
   Completer<void>? healthEntered;
 
@@ -103,6 +104,7 @@ void main() {
     healthGate = null;
     healthEntered = null;
     healthException = null;
+    postException = null;
     dio = Dio(BaseOptions(baseUrl: 'http://127.0.0.1:46559'))
       ..httpClientAdapter = _Adapter((request) async {
         if (request.method == 'GET') {
@@ -144,6 +146,13 @@ void main() {
           throw DioException(
             requestOptions: request,
             type: DioExceptionType.receiveTimeout,
+          );
+        }
+        if (postException != null) {
+          throw DioException(
+            requestOptions: request,
+            type: postException!,
+            response: Response(requestOptions: request, statusCode: postStatus),
           );
         }
         return _json({
@@ -325,13 +334,18 @@ void main() {
     });
   }
 
-  for (final failure in ['timeout', '500']) {
+  for (final failure in ['timeout', '500', '408', 'invalid-200']) {
     test(
       'POST $failure preserves identity without creating an offline shift',
       () async {
         await grant();
         timeoutAfterPost = failure == 'timeout';
-        postStatus = failure == 'timeout' ? 201 : int.parse(failure);
+        postStatus = failure == 'timeout'
+            ? 201
+            : failure == 'invalid-200'
+            ? 200
+            : int.parse(failure);
+        if (failure == 'invalid-200') postException = DioExceptionType.unknown;
         await expectLater(
           repository.openSession(openingAmount: 7),
           throwsException,

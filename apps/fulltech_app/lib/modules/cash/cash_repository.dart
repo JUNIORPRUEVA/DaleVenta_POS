@@ -571,7 +571,10 @@ class CashRepository {
       await _assertCurrentOwner();
       return session;
     } on DioException catch (e) {
-      if (!_shouldQueueNetworkFailure(e)) {
+      final status = e.response?.statusCode;
+      // Solo un rechazo HTTP explícito acredita que esta apertura no se confirmó.
+      // 408 y errores al leer una respuesta 2xx pueden llegar después del POST.
+      if (status != null && status >= 400 && status < 500 && status != 408) {
         if (attempt != null) await _syncQueue.retainFailedAttempt(attempt, e);
         await _assertCurrentOwner();
         throw ApiException(_message(e.response?.data, 'No se pudo abrir caja'));
