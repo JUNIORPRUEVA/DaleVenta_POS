@@ -1973,9 +1973,6 @@ class _InventoryModulePagesState extends ConsumerState<InventoryModulePages> {
                   if (initialTabIndex == 0 && canEditProducts)
                     _CatalogHeaderActionButton(onPressed: _showArchivedProducts,
                       icon: const Icon(Icons.archive_outlined, size: 18), label: 'Archivados'),
-                  if (initialTabIndex == 0 && canEditProducts)
-                    _CatalogHeaderActionButton(onPressed: _showArchivedProducts,
-                      icon: const Icon(Icons.archive_outlined, size: 18), label: 'Archivados'),
                   if (initialTabIndex == 0)
                     _CatalogHeaderActionButton(
                       onPressed: canEditProducts ? _importCatalog : null,
