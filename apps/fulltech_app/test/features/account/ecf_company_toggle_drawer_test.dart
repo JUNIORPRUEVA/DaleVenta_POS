@@ -772,10 +772,11 @@ void main() {
       expect(tester.widget<CompactSquareSwitch>(_ecfSwitch()).value, isFalse);
     });
 
-    testWidgets('el módulo apagado solo ofrece su interruptor', (tester) async {
+    testWidgets('el módulo apagado conserva el control independiente del ITBIS', (tester) async {
       await _pumpSettings(tester, backend: _backendWith());
       expect(find.text(_ecfPrepareLabel), findsNothing);
       expect(find.text('Utilizar impuestos'), findsNothing);
+      expect(find.text('Utilizar ITBIS'), findsOneWidget);
       expect(find.text('ITBIS incluido'), findsNothing);
       await _turnEcfOn(tester);
       expect(find.text('ITBIS incluido'), findsOneWidget);

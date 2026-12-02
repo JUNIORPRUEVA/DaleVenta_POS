@@ -167,6 +167,7 @@ Future<GoRouter> _pumpSettingsRouter(
   CompanySettingsRepository? companyRepository,
   CompanySettings? initialSettings,
   String userRole = 'ADMIN',
+  bool reloadSettingsFromRepository = false,
 }) async {
   final settings = initialSettings ?? CompanySettings.empty();
   SharedPreferences.setMockInitialValues({});
@@ -218,7 +219,10 @@ Future<GoRouter> _pumpSettingsRouter(
         activationControllerProvider.overrideWith(
           InactiveActivationController.new,
         ),
-        companySettingsProvider.overrideWith((_) async => settings),
+        companySettingsProvider.overrideWith((_) async =>
+            reloadSettingsFromRepository
+                ? await companyRepository!.getSettings()
+                : settings),
         if (companyRepository != null)
           companySettingsRepositoryProvider.overrideWithValue(
             companyRepository,
@@ -258,6 +262,54 @@ bool _companySettingSwitchValue(WidgetTester tester, String title) =>
     tester.widget<CompactSquareSwitch>(_companySettingSwitch(title)).value;
 
 void main() {
+  for (final keepTax in [false, true]) {
+    testWidgets(
+      'e-CF apagado permite guardar ITBIS=$keepTax y conserva tasa y precios',
+      (tester) async {
+        final initial = CompanySettings.empty().copyWith(
+          companyName: 'Empresa de prueba',
+          ecfEnabled: false,
+          taxEnabled: true,
+          defaultTaxRate: 0.18,
+          pricesIncludeTax: true,
+        );
+        final repository = _FakeCompanySettingsRepository(
+          initialSettings: initial,
+        );
+        await _pumpSettingsRouter(
+          tester,
+          initialLocation: Routes.configuracionEmpresa,
+          initialSettings: initial,
+          companyRepository: repository,
+          viewport: const Size(1264, 850),
+          reloadSettingsFromRepository: true,
+        );
+        expect(_companySettingSwitchValue(tester, 'Utilizar ITBIS'), isTrue);
+        if (!keepTax) {
+          await tester.ensureVisible(_companySettingSwitch('Utilizar ITBIS'));
+          await tester.tap(_companySettingSwitch('Utilizar ITBIS'));
+          await _settleSettingsFrame(tester);
+        }
+        await tester.ensureVisible(find.text('Guardar empresa'));
+        await tester.tap(find.text('Guardar empresa').hitTestable());
+        await _settleSettingsFrame(tester);
+        if (find.text('Autorizar').evaluate().isNotEmpty) {
+          await tester.enterText(find.byType(TextField).last, '1234');
+          await tester.tap(find.text('Autorizar'));
+          await _settleSettingsFrame(tester);
+        }
+        expect(repository.lastSavedSettings?.taxEnabled, keepTax);
+        expect(repository.lastSavedSettings?.ecfEnabled, isFalse);
+        expect(repository.lastSavedSettings?.defaultTaxRate, 0.18);
+        expect(repository.lastSavedSettings?.pricesIncludeTax, isTrue);
+        expect((await repository.getSettings()).taxEnabled, keepTax);
+        await _settleSettingsFrame(tester);
+        expect(_companySettingSwitchValue(tester, 'Utilizar ITBIS'), keepTax);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('native settings uses neutral rows and preserves company app and plans destinations', (tester) async {
     final router = await _pumpSettingsRouter(tester, viewport: const Size(390, 844));
     for (final label in ['Empresa', 'Impresora', 'Apps de la empresa', 'Planes', 'Atajos de teclado', 'Eliminar cuenta']) {
