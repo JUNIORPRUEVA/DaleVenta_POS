@@ -74,3 +74,29 @@ La entrega del archivo no equivale a haber instalado o corregido ya el negocio.
 Se debe comprobar luego el estado confirmado taxEnabled=false de Antonio, en
 lectura y con su identidad acotada. Una posterior integración general requiere
 PR/revisión y publicación propios; el trabajo queda conservado en rama separada.
+
+## Cierre del candidato y preparación de integración
+
+- `flutter analyze --no-pub`: PASS, sin incidencias (127,9 s).
+- Script oficial `scripts/build/build_windows_release.ps1`: PASS; Windows release
+  compilado en 393,4 s y empaquetado con Inno Setup.
+- Instalador 1.0.9 (154): 43.037.796 bytes; SHA256
+  `80d50565123e3c389e5a44230ed9dd880ea33243dc5a7b615978c3d36219cf89`.
+- Verificador nativo con el instalador real: 4 PASS. Acepta el build correcto
+  con la excepción local explícita y rechaza hash/build incorrectos y un
+  instalador sin firma cuando no se permite la excepción. No lanzó el setup.
+- Actualización instalada 153 → 154 en variante per-user aislada: PASS;
+  152 archivos de programa idénticos al payload y seis archivos sintéticos
+  intactos. SQLite conserva integridad y contenido. Se desinstaló la variante
+  QA al finalizar. No es una instalación en el equipo real de Antonio.
+- Artefacto sin firma digital; no se publicó un AppRelease del build 154.
+  El canal público seguía anunciando el build 153 al verificar la entrega.
+- Evidencias adicionales: `C:/t/taxfix-windows-build.log`,
+  `C:/t/taxfix-native-real.log`, `C:/t/fp154-install-qa/result.json` y
+  `C:/t/fp-taxfix/installer/output/release-metadata.json`.
+
+El propietario solicitó después preservar e integrar la corrección mediante
+PR hacia production-main. El PR incluye código, pruebas, versión 154 y este
+informe; no incluye el EXE, credenciales, cachés, bases locales ni capturas.
+Los controles de GitHub sobre el PR son el siguiente gate. Merge no implica
+despliegue ni publicación del instalador a todos los negocios.
