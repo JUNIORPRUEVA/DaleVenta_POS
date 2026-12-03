@@ -174,7 +174,11 @@ remain authoritative.
 - Empresa activates the electronic invoicing module with one switch. Enabling
   it also enables company taxes in the same transaction, using the existing tax
   service to preserve a configured default tax or create the initial ITBIS. Disabling
-  the module does not disable taxes or change historical sales.
+  the module does not disable taxes or change historical sales. When e-CF is
+  disabled, Empresa exposes an independent "Utilizar ITBIS" switch. Its change
+  uses the existing company-settings save operation, preserving the configured
+  rate and price mode. The e-CF disable confirmation explains that taxes remain
+  enabled until explicitly disabled and saved; no tax state remains hidden.
 - With the module enabled, Empresa exposes the price mode (ITBIS included or
   price plus ITBIS) and the optional sale without a voucher. The latter requires
   confirmation and defaults every new ticket to Normal when enabled. A deliberate

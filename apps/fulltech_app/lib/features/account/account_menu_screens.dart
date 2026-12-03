@@ -589,7 +589,9 @@ class _EcfCompanySwitchSectionState
           content: const Text(
             'Se ocultará el módulo y se bloquearán nuevas preparaciones y notas '
             'de crédito. Los comprobantes que ya existen se conservan intactos, '
-            'igual que las ventas, la caja y el inventario.',
+            'igual que las ventas, la caja y el inventario. '
+            'El ITBIS se conserva. Para vender sin impuestos, desactiva '
+            '«Utilizar ITBIS» en Empresa y pulsa «Guardar empresa».',
           ),
           actions: [
             TextButton(
@@ -2886,6 +2888,9 @@ class _CompanySettingsEditorState
                       : width,
                   child: _FiscalSettingsPanel(
                     ecfEnabled: widget.settings.ecfEnabled,
+                    taxEnabled: _taxEnabled,
+                    onTaxEnabledChanged: (value) =>
+                        setState(() => _taxEnabled = value),
                     pricesIncludeTax: _pricesIncludeTax,
                     defaultTaxRate: widget.settings.defaultTaxRate > 0
                         ? widget.settings.defaultTaxRate
@@ -3072,6 +3077,8 @@ class _CompactSwitchRow extends StatelessWidget {
 class _FiscalSettingsPanel extends StatelessWidget {
   const _FiscalSettingsPanel({
     required this.ecfEnabled,
+    required this.taxEnabled,
+    required this.onTaxEnabledChanged,
     required this.pricesIncludeTax,
     required this.defaultTaxRate,
     required this.onPricesIncludeTaxChanged,
@@ -3079,6 +3086,8 @@ class _FiscalSettingsPanel extends StatelessWidget {
   });
 
   final bool ecfEnabled;
+  final bool taxEnabled;
+  final ValueChanged<bool> onTaxEnabledChanged;
   final bool pricesIncludeTax;
   final double defaultTaxRate;
   final ValueChanged<bool> onPricesIncludeTaxChanged;
@@ -3094,7 +3103,15 @@ class _FiscalSettingsPanel extends StatelessWidget {
         Text('Facturación electrónica', style: _titleStyle(13)),
         const SizedBox(height: 4),
         if (ecfControl != null) ecfControl!,
-        if (ecfEnabled) ...[
+        if (!ecfEnabled)
+          _CompactSwitchRow(
+            title: 'Utilizar ITBIS',
+            subtitle:
+                'Aplica a nuevas ventas. Guarda para confirmar el cambio.',
+            value: taxEnabled,
+            onChanged: onTaxEnabledChanged,
+          ),
+        if (ecfEnabled || taxEnabled) ...[
           Padding(
             padding: const EdgeInsets.only(left: 48, top: 4),
             child: Column(

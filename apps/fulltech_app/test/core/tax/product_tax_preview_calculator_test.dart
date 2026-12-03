@@ -2,6 +2,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daleventa_pos/core/tax/product_tax_preview_calculator.dart';
 
 void main() {
+  test('apagar impuestos de empresa prevalece sobre tasa y modo guardados en productos', () {
+    for (final priceMode in ['TAX_INCLUDED', 'TAX_EXCLUDED']) {
+      final preview = ProductTaxPreviewCalculator.calculate(
+        price: 1180,
+        companyTaxEnabled: false,
+        companyPricesIncludeTax: true,
+        companyDefaultTaxRate: 0.18,
+        taxTreatment: 'INHERIT',
+        taxRate: 0.18,
+        taxPriceMode: priceMode,
+      );
+      expect(preview.taxAmount, 0);
+      expect(preview.finalAmount, 1180);
+    }
+  });
+
   test('extrae ITBIS incluido desde 1180 al 18%', () {
     final preview = ProductTaxPreviewCalculator.calculate(
       price: 1180,
