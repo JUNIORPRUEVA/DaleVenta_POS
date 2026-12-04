@@ -1,0 +1,46 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { waLink } from '../config/site';
+---
+<BaseLayout title="Facturación electrónica en República Dominicana"
+  description="Conoce la facturación electrónica e-CF de FullPOS Cloud, incluida desde el plan Negocio. Revisa los pasos de configuración y prueba el sistema 7 días gratis."
+  path="/facturacion-electronica">
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">Facturación electrónica · e-CF</span>
+        <h1>Ventas y <span class="grad">facturación electrónica</span> en un mismo sistema</h1>
+        <p class="lead">FullPOS Cloud integra el punto de venta con la facturación electrónica para negocios de República Dominicana. El módulo está incluido desde el plan Negocio y se configura para cada empresa.</p>
+        <a class="btn btn-primary" href="/precios">Ver planes con facturación electrónica</a>
+        <a class="btn btn-ghost" href={waLink}>Consultar mi caso</a>
+      </div>
+      <div class="modules">
+        <article class="module-group">
+          <h2>Prepara tu empresa</h2>
+          <p>Configura tus datos fiscales y sigue el asistente de postulación e-CF. El proceso depende de la situación y habilitación de cada contribuyente; crear una cuenta no equivale a obtener aprobación fiscal.</p>
+        </article>
+        <article class="module-group">
+          <h2>Configura antes de emitir</h2>
+          <p>Completa la configuración, las credenciales y la numeración correspondiente antes de emitir comprobantes electrónicos. La aprobación la decide la DGII. El certificado digital no está incluido en el plan y el acompañamiento gestionado es un servicio aparte.</p>
+        </article>
+        <article class="module-group">
+          <h2>Consulta tus comprobantes</h2>
+          <p>Revisa los documentos y su estado desde el módulo de facturación electrónica. El documento impreso presenta la numeración y la información fiscal disponible, incluido el QR cuando corresponde.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section class="section" style="padding-top: 0">
+    <div class="container">
+      <h2>Preguntas antes de empezar</h2>
+      <h3>¿Qué plan necesito?</h3>
+      <p>Negocio, Pro y Empresa incluyen facturación electrónica. Básico no incluye este módulo ni impuestos (ITBIS). Compara los límites y las funciones en <a href="/precios">planes y precios</a>.</p>
+      <h3>¿Puedo emitir sin internet?</h3>
+      <p>La emisión de comprobantes electrónicos requiere conexión. El modo offline de las operaciones compatibles del punto de venta no sustituye la emisión electrónica ni confirma un envío a la DGII.</p>
+      <h3>¿La prueba gratuita me habilita fiscalmente?</h3>
+      <p>No. Los 7 días permiten conocer el sistema. La emisión fiscal requiere completar la habilitación y configuración de tu empresa. Consulta con soporte qué pasos aplican a tu caso antes de emitir documentos definitivos.</p>
+      <p>Consulta la <a href="https://dgii.gov.do/cicloContribuyente/facturacion/comprobantesFiscalesElectronicosE-CF/Paginas/default.aspx">información oficial de facturación electrónica de la DGII</a> y revisa los requisitos vigentes con tu asesor.</p>
+      <p>También puedes conocer nuestro <a href="/punto-de-venta-republica-dominicana">punto de venta para República Dominicana</a>, explorar las <a href="/funciones">funciones</a> o <a href="/registro">iniciar la prueba de 7 días</a>.</p>
+    </div>
+  </section>
+</BaseLayout>

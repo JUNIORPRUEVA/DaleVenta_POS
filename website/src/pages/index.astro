@@ -45,10 +45,19 @@ const proofIcons = [icons.gift, icons.wifi, icons.headphones];
 ---
 
 <BaseLayout
-  title="FullPOS Cloud · Sistema POS en la nube"
+  title="FullPOS Cloud | Punto de venta en República Dominicana"
   description={site.description}
   path="/"
-  schema={[faqSchema, offerSchema]}
+  schema={[faqSchema, offerSchema, {
+    '@context': 'https://schema.org', '@type': 'SoftwareApplication',
+    '@id': `${site.url}/#software`, name: site.name, url: site.url,
+    applicationCategory: 'BusinessApplication', operatingSystem: 'Windows, Android, iOS, Web',
+    description: site.description, publisher: { '@id': `${site.url}/#organization` },
+    offers: plans.map((plan) => ({
+      '@type': 'Offer', name: plan.name, price: plan.monthly, priceCurrency: 'DOP',
+      url: new URL('/precios', site.url).toString(), description: plan.summary,
+    })),
+  }]}
 >
   <!-- ============================ HERO ============================ -->
   <section class="hero">
@@ -68,12 +77,12 @@ const proofIcons = [icons.gift, icons.wifi, icons.headphones];
 
         <p class="lead">
           <span class="only-desktop">
-            Deja de llevar la venta en un sistema y el inventario en otro. FullPOS Cloud junta
+            FullPOS Cloud es un punto de venta para negocios de República Dominicana. Reúne
             ventas, inventario, compras, contabilidad y facturación electrónica en una sola
             aplicación, para que tu negocio cuadre todos los días.
           </span>
           <span class="only-mobile">
-            Ventas, inventario y caja en un solo lugar. Desde tu PC o celular.
+            Punto de venta con inventario y caja. Desde tu PC o celular.
           </span>
         </p>
 

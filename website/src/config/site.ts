@@ -11,7 +11,7 @@ export const site = {
   /** Firma discreta bajo la marca. */
   byline: 'by FULLTECH SRL',
   description:
-    'Sistema POS para empresas de República Dominicana. Ventas, inventario, compras, contabilidad, clientes y facturación electrónica en un solo sistema. Prueba gratis 7 días.',
+    'Punto de venta para negocios de República Dominicana. Ventas, inventario, caja y facturación electrónica en un sistema. Prueba FullPOS Cloud gratis 7 días.',
   url: 'https://fullposcloud.fulltechrd.com',
   supportEmail: 'fulltechsd@gmail.com',
   supportPhoneLabel: '829-436-3936',
