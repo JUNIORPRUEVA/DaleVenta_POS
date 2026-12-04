@@ -1,5 +1,12 @@
 # FullPOS Cloud Architecture
 
+Updater recovery candidate (2026-12-04): /desktop-updates/check is an exact GET-only
+NGINX route to the existing public manifest handler through Docker service DNS.
+It strips request credentials/body and is not a general backend proxy. Desktop
+fallback is fixed to the owned HTTPS host and only attached to the official
+production API; main API/authentication and all existing proxy routes are unchanged.
+See docs/audits/UPDATER_RECOVERY_20261204.md for validation and rollout gates.
+
 Last audited: 2026-09-02.
 
 ## High-Level Architecture

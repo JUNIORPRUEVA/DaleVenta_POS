@@ -115,6 +115,26 @@ server {
   add_header X-Frame-Options "SAMEORIGIN" always;
   add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
+  # Public desktop updater fallback only: no external EasyPanel DNS hop.
+  # Docker's embedded resolver is evaluated at request time, not image build.
+  location = /desktop-updates/check {
+    limit_except GET { deny all; }
+    resolver 127.0.0.11 valid=30s ipv6=off;
+    set $desktop_update_backend http://daleventapos_backend:4000;
+    proxy_pass $desktop_update_backend/api/app-updates/check$is_args$args;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 15s;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Authorization "";
+    proxy_set_header Cookie "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    add_header Cache-Control "no-store" always;
+  }
+
+
   gzip on;
   gzip_comp_level 6;
   gzip_min_length 1024;

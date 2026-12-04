@@ -1,5 +1,11 @@
 # FullPOS Cloud Product Spec
 
+Windows updater refinement (2026-12-04 local candidate): automatic public update
+checks recover from transient failures without consuming the successful lifecycle
+throttle. Bounded GET retries and a fixed production-only HTTPS fallback never
+replace the API used for sales, sessions or fiscal operations. Existing verified
+packages, hash/signature policy and explicit installer handoff remain authoritative.
+
 Last audited: 2026-09-02.
 
 This document describes confirmed product behavior from repository evidence only. Business rules not directly evidenced here are marked for owner validation.
