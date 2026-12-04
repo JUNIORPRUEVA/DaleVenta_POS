@@ -1,0 +1,49 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { plans, waLink } from '../config/site';
+const startingPrice = plans[0].monthly.toLocaleString('en-US');
+---
+<BaseLayout title="Sistema de punto de venta en República Dominicana"
+  description="Organiza ventas, inventario, caja y clientes con FullPOS Cloud. Punto de venta para Windows, Android, iPhone y web. Prueba gratis durante 7 días."
+  path="/punto-de-venta-republica-dominicana">
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">FullPOS Cloud · República Dominicana</span>
+        <h1>Sistema de <span class="grad">punto de venta</span> para tu negocio</h1>
+        <p class="lead">Cobra, controla las existencias y revisa tu caja desde una misma aplicación. Usa FullPOS Cloud en tu computadora o celular y prueba el sistema durante 7 días antes de elegir un plan.</p>
+        <a class="btn btn-primary" href="/registro">Probar gratis 7 días</a>
+        <a class="btn btn-ghost" href="/precios">Ver planes y precios</a>
+      </div>
+      <div class="modules">
+        <article class="module-group">
+          <h2>Ventas y caja en orden</h2>
+          <p>Registra ventas, prepara cotizaciones y consulta los movimientos del turno. Trabaja con efectivo, transferencia, pago mixto o crédito según la operación y los permisos de tu empresa.</p>
+        </article>
+        <article class="module-group">
+          <h2>Inventario y clientes</h2>
+          <p>Consulta productos, existencias y compras. Organiza la información de tus clientes y revisa sus ventas y saldos a crédito sin llevar registros separados.</p>
+        </article>
+        <article class="module-group">
+          <h2>Computadora, celular y web</h2>
+          <p>Accede con tu cuenta en Windows, Android, iPhone o navegador. Consulta las <a href="/descargas">descargas oficiales</a> y elige la opción adecuada para tus equipos.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section class="section" style="padding-top: 0">
+    <div class="container">
+      <div class="section-head"><h2>Elige según tu operación</h2></div>
+      <p>Los planes empiezan desde RD${startingPrice} al mes. Cambian la cantidad de productos, usuarios, almacenes y módulos disponibles. La <a href="/facturacion-electronica">facturación electrónica</a> está incluida desde Negocio; no está disponible en Básico.</p>
+      <p>Si se interrumpe la conexión, las operaciones compatibles con el modo offline pueden guardarse localmente para sincronizar después. La emisión de comprobantes electrónicos requiere conexión y la configuración fiscal correspondiente. Confirma con soporte las capacidades de tu dispositivo antes de depender del modo offline.</p>
+      <p>FullPOS Cloud sirve para organizar comercios como tiendas, colmados, minimarkets y ferreterías. Revisa las <a href="/funciones">funciones del sistema</a> durante la prueba para comprobar que cubren tu trabajo diario.</p>
+      <h2>Cómo empezar</h2>
+      <ol>
+        <li>Crea tu cuenta y registra tu negocio.</li>
+        <li>Agrega tus productos y configura los módulos que necesites.</li>
+        <li>Prueba el flujo de ventas y elige el plan adecuado. El pago del plan se realiza por transferencia bancaria.</li>
+      </ol>
+      <p>¿Necesitas orientación para tu negocio? <a href={waLink}>Escríbenos por WhatsApp</a> o visita <a href="/soporte">soporte</a>.</p>
+    </div>
+  </section>
+</BaseLayout>

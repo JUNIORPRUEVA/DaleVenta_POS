@@ -1,0 +1,142 @@
+FULLPOS CLOUD — AUDITORÍA Y PREPARACIÓN SEO
+Fecha: 4 de diciembre de 2026 (UTC−4)
+Base de código: production-main, 02027f37533f5f4dddd3a0163cebfe007d653ef4.
+Copia privada: C:/t/fullpos-seo-final-20261204, rama agent/fullpos-seo-20261204.
+Sin push, despliegue, modificación de DNS ni cambios de cuentas o datos de producción.
+
+1. QUÉ ESTÁ COMPROBADO
+La captura del propietario muestra resultados de Google para «fullpos cloud»:
+portada, descargas, precios y funciones, además de una mención en el resumen de IA.
+Eso confirma descubrimiento de la marca; no demuestra posiciones para consultas
+genéricas ni que exista una propiedad verificada de Search Console.
+El propietario no sabe si Search Console está configurado. No se accedió a él.
+
+La búsqueda web de esta auditoría localizó la portada y páginas de soporte.
+No se trató la posición devuelta por el buscador de la herramienta como una
+medición de ranking de Google. No se dispone de impresiones, clics ni conversiones.
+
+Lecturas HTTP públicas realizadas antes de los cambios:
+- /, /precios, /funciones, /soporte: 200, contenido HTML y canónica propia.
+- /robots.txt: 200 text/plain; permite rastreo y anuncia sitemap.xml.
+- /sitemap.xml: 200, siete páginas públicas. No estaba ausente ni bloqueado.
+- /support y /contact: 200, información antigua de contacto distinta a /soporte.
+- /ruta-que-no-existe-seo-20261204: 200, shell anterior con index,follow y canónica /.
+- Los títulos públicos eran genéricos: «Sistema POS en la nube», «Precios»,
+  «Módulos del sistema». Había Organization y WebSite, sin imagen social.
+- Otro dominio fullpos.fulltechrd.com aparece con una demo de 5 días. Puede ser
+  un producto anterior: confirmar su propósito antes de fusionar o redirigir.
+- Aparecen marcas parecidas de terceros. No se asume que pertenezcan a FULLTECH.
+
+2. MEJORAS IMPLEMENTADAS LOCALMENTE
+- Título de portada enfocado en punto de venta y República Dominicana.
+- Descripción e introducción explícitas sobre el producto, conservando diseño,
+  registro, enlaces oficiales y la prueba de 7 días.
+- Títulos descriptivos para precios y funciones.
+- Organization con identificador estable y logo real; WebSite conectado con el
+  editor; WebPage con canónica propia; SoftwareApplication en portada con las
+  ofertas del catálogo compartido, en DOP. Sin reseñas ni puntuaciones inventadas.
+- Imagen Open Graph/Twitter existente del producto. No se generó imagen ficticia.
+- Páginas públicas nuevas, enlazadas desde el pie y añadidas al sitemap:
+  /punto-de-venta-republica-dominicana
+  /facturacion-electronica
+- Se explica qué incluye cada caso, cómo empezar y dónde consultar precios.
+  No se promete aprobación DGII, certificación no comprobada ni e-CF offline.
+  Certificado y acompañamiento gestionado mantienen sus condiciones actuales.
+- Nginx sirve las rutas nuevas como Astro.
+- /support y /contact redirigen 301 a /soporte, también con barra final.
+  Location relativa evita degradar HTTPS detrás del proxy.
+- /pos.html y sus rutas de fallback reciben X-Robots-Tag: noindex, follow.
+  Se conserva el fallback SPA y el estado 200 para no romper rutas operativas:
+  esto impide su indexación; no se ha implementado una respuesta 404 universal.
+- Registro, login, recuperación y páginas internas continúan con noindex fuera
+  del sitemap. No se tocaron autenticación, pagos, licencias ni reglas fiscales.
+
+3. VALIDACIÓN EJECUTADA
+En website:
+  npm run check
+  0 errores, 0 advertencias, 1 hint previo sobre event.returnValue en el registro.
+  npm run build
+  16 páginas estáticas generadas.
+  npm test
+  25 pruebas aprobadas.
+  node --test tests/seo-built.mjs tests/seo-http.mjs
+  28 pruebas aprobadas (12 sobre HTML compilado y 16 sobre Nginx HTTP local).
+  git diff --check
+  Sin errores.
+
+Servidor de prueba aislado, enlazado solo a 127.0.0.1:4474:
+  fullpos-seo-check-20261204
+  Imagen local existente fullpos-candidate-web:898eae1-20261201.
+  Montajes de salida Astro actual y configuración Nginx modificada, solo lectura.
+  El shell Flutter conservado es de esa imagen anterior: se comprobó su entrega
+  y encabezado, no se construyó ni probó una aplicación Flutter nueva.
+  docker exec fullpos-seo-check-20261204 nginx -t
+  Sintaxis y configuración correctas.
+
+Comprobado: estado 200 de páginas y recursos, canónicas, un H1 por documento,
+JSON-LD válido, catálogo de precios sin duplicarlo, sitemap, enlaces de las rutas
+nuevas, redirecciones, noindex en fallback y continuidad del formulario Astro.
+Solo lecturas HTTP; ninguna creación de cuenta ni operación financiera.
+
+Revisión visual automática NO ejecutada: el host de acceso al navegador y el
+canal nativo no están disponibles. No se ha afirmado que pasó esa revisión.
+Vista para revisión manual:
+  http://127.0.0.1:4474/
+  http://127.0.0.1:4474/punto-de-venta-republica-dominicana
+  http://127.0.0.1:4474/facturacion-electronica
+Comprobar en móvil y escritorio: encabezados, enlaces del pie, botones y texto
+sin recortes. No introducir datos reales en la instancia de laboratorio.
+
+4. PASOS DE GOOGLE QUE FALTAN
+A. Abrir https://search.google.com/search-console/ con la cuenta propietaria.
+   Buscar la propiedad fullposcloud.fulltechrd.com, o una propiedad de dominio
+   fulltechrd.com que la incluya. No crear una segunda sin revisar las existentes.
+B. Si no existe, verificar propiedad. Preferir dominio/DNS cuando se controle
+   el DNS; requiere autorización y acceso del propietario. No se cambió ningún DNS.
+   Una propiedad de prefijo HTTPS también puede servir para este sitio concreto.
+C. Revisar Indexación de páginas e Inspección de URL para /, /precios y /funciones.
+   Registrar el estado real de indexación, canónica elegida y problemas de rastreo.
+D. Tras revisión y despliegue autorizado, enviar:
+   https://fullposcloud.fulltechrd.com/sitemap.xml
+   Inspeccionar las dos páginas nuevas y solicitar indexación cuando corresponda.
+E. Rendimiento: guardar una línea base de 28 días, país República Dominicana,
+   consultas de marca y sin marca, páginas, impresiones, clics, CTR y posición.
+   Repetir cada 28 días. La posición es una media, no una garantía de ranking.
+F. Medir Core Web Vitals / PageSpeed en móvil. No se obtuvieron métricas de campo
+   ni un informe Lighthouse durante esta tarea; no se inventó una puntuación.
+
+5. CONTENIDO Y PRESENCIA — PRIORIDAD PROPUESTA
+Consulta / intención                         Página
+FullPOS Cloud / marca                        /
+Punto de venta República Dominicana          /punto-de-venta-republica-dominicana
+Facturación electrónica RD / e-CF            /facturacion-electronica
+Precio sistema punto de venta                /precios
+Inventario, caja y clientes                  /funciones
+Descargar FullPOS Windows/Android/iPhone     /descargas
+
+Siguientes contenidos: guías demostrables para colmados, ferreterías y tiendas,
+primeros pasos y casos de uso con capturas actuales. Publicar cuando aporten
+información real y distinta; evitar páginas repetidas por ciudad y texto inflado.
+No se copiaron textos de competidores ni se publicaron afirmaciones sin soporte.
+
+Confirmar teléfono, correo, horarios y nombre comercial coherentes entre web,
+tiendas y perfiles oficiales. Revisar el dominio antiguo antes de consolidarlo.
+Google Business Profile solo si la empresa cumple los requisitos de atención
+presencial; no inventar ubicaciones. Conseguir menciones genuinas de clientes,
+socios y medios locales y reseñas auténticas, sin comprar enlaces ni reseñas.
+
+Objetivo: más consultas comerciales y registros procedentes de búsquedas sin
+marca. No prometer primer puesto, plazos fijos ni presencia permanente en IA.
+
+6. FUENTES
+https://developers.google.com/search/docs/fundamentals/seo-starter-guide?hl=es
+https://developers.google.com/search/docs/essentials?hl=es
+https://fullposcloud.fulltechrd.com/
+https://fullposcloud.fulltechrd.com/robots.txt
+https://fullposcloud.fulltechrd.com/sitemap.xml
+https://fullposcloud.fulltechrd.com/soporte
+Capturas Google proporcionadas por el propietario el 4 de diciembre de 2026.
+
+ESTADO: preparación técnica local validada; NO-GO para publicar hasta revisar
+visualmente e integrar esta rama sobre el estado vigente. Publicación, verificación
+de propiedad, envío del sitemap y seguimiento de rendimiento aún pendientes.

@@ -21,6 +21,7 @@ const baseSchema = [
   {
     '@context': 'https://schema.org',
     '@type': 'Organization',
+    '@id': `${site.url}/#organization`,
     name: site.name,
     legalName: site.company,
     url: site.url,
@@ -28,13 +29,26 @@ const baseSchema = [
     telephone: `+1${site.supportWhatsapp.slice(1)}`,
     areaServed: 'DO',
     description: site.description,
+    logo: new URL('/img/logo-512.webp', site.url).toString(),
   },
   {
     '@context': 'https://schema.org',
     '@type': 'WebSite',
+    '@id': `${site.url}/#website`,
     name: site.name,
     url: site.url,
     inLanguage: 'es-DO',
+    publisher: { '@id': `${site.url}/#organization` },
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': `${canonical}#webpage`,
+    url: canonical,
+    name: fullTitle,
+    description,
+    inLanguage: 'es-DO',
+    isPartOf: { '@id': `${site.url}/#website` },
   },
 ];
 ---
@@ -56,7 +70,10 @@ const baseSchema = [
     <meta property="og:title" content={fullTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={new URL('/img/devices.webp', site.url).toString()} />
+    <meta property="og:image:alt" content="FullPOS Cloud en computadora, tableta y celular" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content={new URL('/img/devices.webp', site.url).toString()} />
     <link rel="icon" href="/icon-32.png" sizes="32x32" type="image/png" />
     <link rel="icon" href="/icon-48.png" sizes="48x48" type="image/png" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
