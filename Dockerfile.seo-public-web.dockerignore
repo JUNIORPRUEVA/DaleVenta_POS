@@ -1,0 +1,16 @@
+**
+!website/
+!website/package.json
+!website/package-lock.json
+!website/astro.config.mjs
+!website/tsconfig.json
+!website/src/
+!website/src/**
+!website/public/
+!website/public/**
+!apps/
+!apps/fulltech_app/
+!apps/fulltech_app/nginx.conf
+!apps/fulltech_app/docker-entrypoint.sh
+**/.env
+**/.env.*

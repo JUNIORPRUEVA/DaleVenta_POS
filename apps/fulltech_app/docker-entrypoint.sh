@@ -218,7 +218,7 @@ server {
   }
 
   # Must match nginx.conf: runtime proxy setup also serves the Astro pages.
-  location ~ ^/(login|precios|funciones|descargas|soporte|terminos|privacidad|recuperar|bienvenida|preparando)/?$ {
+  location ~ ^/(login|precios|funciones|descargas|soporte|terminos|privacidad|recuperar|bienvenida|preparando|punto-de-venta-republica-dominicana|facturacion-electronica|software-de-facturacion)/?$ {
     add_header Cache-Control "no-cache";
     add_header Referrer-Policy "no-referrer" always;
     try_files $uri/index.html $uri /pos.html;
@@ -227,6 +227,7 @@ server {
   location = /pos.html {
     add_header Cache-Control "no-cache";
     add_header Referrer-Policy "no-referrer" always;
+    add_header X-Robots-Tag "noindex, follow" always;
   }
 
   # Ultralight registration page. Keep it out of the Flutter SPA fallback so
@@ -251,7 +252,12 @@ server {
     try_files $uri =404;
   }
 
-  location ~ ^/(support|privacy|terms|account-deletion|contact)$ {
+  location ~ ^/(support|contact)/?$ {
+    absolute_redirect off;
+    return 301 /soporte;
+  }
+
+  location ~ ^/(privacy|terms|account-deletion)$ {
     try_files /$1/index.html =404;
   }
 
