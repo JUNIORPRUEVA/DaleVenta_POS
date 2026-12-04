@@ -1,0 +1,47 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { plans, waLink } from '../config/site';
+const startingPrice = plans[0].monthly.toLocaleString('en-US');
+---
+<BaseLayout title="Software de facturación en República Dominicana"
+  description="Factura tus ventas, registra abonos y consulta saldos con FullPOS Cloud. Tickets, PDF, inventario y caja en Windows, Android, iPhone y web. Prueba gratis 7 días."
+  path="/software-de-facturacion">
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">FullPOS Cloud · Facturación y ventas</span>
+        <h1>Software de <span class="grad">facturación</span> para tu negocio</h1>
+        <p class="lead">Prepara una venta, elige el método de pago y entrega su documento al cliente. FullPOS Cloud reúne facturación, inventario, caja y clientes para organizar la operación de tu negocio en República Dominicana.</p>
+        <a class="btn btn-primary" href="/registro">Probar gratis 7 días</a>
+        <a class="btn btn-ghost" href="/precios">Comparar planes</a>
+      </div>
+      <div class="modules">
+        <article class="module-group">
+          <h2>Cobra y entrega la factura</h2>
+          <p>Agrega los artículos, selecciona el cliente cuando corresponda y registra el pago en efectivo, transferencia, mixto o crédito. Consulta la venta y sus importes desde el sistema.</p>
+        </article>
+        <article class="module-group">
+          <h2>Abonos y saldo pendiente</h2>
+          <p>Si vendes a crédito, registra los abonos y consulta cuánto queda pendiente. El documento de la venta muestra la información correspondiente al crédito para que el cliente conozca su saldo.</p>
+        </article>
+        <article class="module-group">
+          <h2>Ticket o PDF</h2>
+          <p>Entrega el documento en PDF o utiliza la impresión disponible en tu dispositivo. La compatibilidad depende del equipo y de la impresora configurada: consulta con soporte antes de comprar hardware.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section class="section" style="padding-top: 0">
+    <div class="container">
+      <h2>Facturación conectada con tu operación</h2>
+      <p>Gestiona tus productos y sus existencias, revisa los movimientos del turno y consulta la información de tus clientes. No necesitas llevar el cobro y el saldo de una misma venta en apuntes separados. Conoce las <a href="/funciones">funciones del sistema</a> y comprueba durante la prueba cómo se adaptan a tu negocio.</p>
+      <h2>¿Necesitas facturación electrónica?</h2>
+      <p>Una venta normal y un comprobante electrónico tienen requisitos distintos. La <a href="/facturacion-electronica">facturación electrónica e-CF</a> está incluida desde el plan Negocio y requiere habilitación y configuración de la empresa. Básico no incluye facturación electrónica ni impuestos (ITBIS). El certificado digital no está incluido en el plan.</p>
+      <h2>¿Cuánto cuesta el sistema?</h2>
+      <p>Los planes comienzan en RD${startingPrice} al mes. Tienes 7 días de prueba gratis antes de decidir. Compara productos, usuarios, almacenes y módulos en <a href="/precios">planes y precios</a>. Si continúas, el pago del plan se realiza por transferencia bancaria.</p>
+      <h2>Empieza desde tu computadora o celular</h2>
+      <p>FullPOS Cloud está disponible para Windows, Android, iPhone y web. <a href="/registro">Crea tu cuenta</a>, registra tu negocio y configura lo que necesites. Encuentra las aplicaciones en <a href="/descargas">descargas oficiales</a>.</p>
+      <p>Si buscas un <a href="/punto-de-venta-republica-dominicana">punto de venta para tu comercio</a> y necesitas orientación sobre el flujo de facturación, <a href={waLink}>escríbenos por WhatsApp</a>.</p>
+    </div>
+  </section>
+</BaseLayout>

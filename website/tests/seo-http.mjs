@@ -1,14 +1,14 @@
 // Read-only checks against the isolated Nginx container; never targets production.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-const base = process.env.SEO_TEST_URL ?? 'http://127.0.0.1:4474';
+const base = process.env.SEO_TEST_URL ?? 'http://127.0.0.1:4476';
 assert.ok(['localhost', '127.0.0.1', '[::1]'].includes(new URL(base).hostname));
-for (const path of ['/', '/precios', '/funciones', '/facturacion-electronica', '/facturacion-electronica/', '/punto-de-venta-republica-dominicana', '/sitemap.xml', '/robots.txt', '/img/devices.webp']) {
+for (const path of ['/', '/precios', '/funciones', '/facturacion-electronica', '/facturacion-electronica/', '/punto-de-venta-republica-dominicana', '/software-de-facturacion', '/sitemap.xml', '/robots.txt', '/img/devices.webp']) {
   test(`Nginx public SEO ${path}`, async () => {
     const result = await fetch(base + path, { signal: AbortSignal.timeout(10000) });
     assert.equal(result.status, 200);
     assert.ok(!result.headers.get('x-robots-tag')?.includes('noindex'));
-    if (path.includes('electronica') || path.includes('dominicana')) {
+    if (path.includes('electronica') || path.includes('dominicana') || path.includes('software-de-facturacion')) {
       const body = await result.text();
       assert.ok(!body.includes('flutter_bootstrap.js'));
       assert.ok(body.includes('<h1>'));

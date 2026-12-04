@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 const root = new URL('../dist/', import.meta.url);
 const origin = 'https://fullposcloud.fulltechrd.com';
-const pages = ['/', '/precios', '/funciones', '/descargas', '/soporte', '/terminos', '/privacidad', '/punto-de-venta-republica-dominicana', '/facturacion-electronica'];
+const pages = ['/', '/precios', '/funciones', '/descargas', '/soporte', '/terminos', '/privacidad', '/punto-de-venta-republica-dominicana', '/facturacion-electronica', '/software-de-facturacion'];
 const html = path => readFileSync(new URL(path === '/' ? 'index.html' : `${path.slice(1)}/index.html`, root), 'utf8');
 const sitemap = readFileSync(new URL('sitemap.xml', root), 'utf8');
 for (const path of pages) {
@@ -34,7 +34,7 @@ test('internal pages stay out of sitemap and explicitly request noindex', () => 
   }
 });
 test('new pages are linked from the existing site and to registration and plans', () => {
-  for (const path of pages.slice(-2)) {
+  for (const path of pages.slice(-3)) {
     assert.ok(html('/').includes(`href="${path}"`));
     assert.ok(html(path).includes('href="/registro"'));
     assert.ok(html(path).includes('href="/precios"'));
