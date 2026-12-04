@@ -9,6 +9,8 @@ const companyId = "00000000-0000-4000-8000-000000000001";
 
 function prismaMock() {
   const tx = {
+    company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
+    licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
     ecfElectronicDocument: {
       findUnique: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockImplementation(({ data }) =>

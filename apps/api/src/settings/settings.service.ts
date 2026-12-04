@@ -178,6 +178,9 @@ export class SettingsService {
     dto: SettingsPayload,
   ) {
     const wants = (key: string) => this.boolValue(dto, key) === true;
+    if (wants("multiWarehouseEnabled")) {
+      await this.entitlements.assertMultiWarehouseAllowed(companyId);
+    }
     if (wants("wholesalePriceListsEnabled")) {
       await this.entitlements.assertFeatureAllowed(companyId, "wholesale");
     }

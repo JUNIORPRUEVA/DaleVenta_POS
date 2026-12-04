@@ -101,6 +101,7 @@ describe('proteccion de una licencia ACTIVA', () => {
           maxUsers: 4,
           maxProducts: 1000,
           maxWarehouses: 5,
+          multiWarehouse: true,
           ecf: true,
           taxes: true,
           wholesale: true,

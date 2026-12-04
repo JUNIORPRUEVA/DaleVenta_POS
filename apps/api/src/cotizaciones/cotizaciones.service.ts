@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadGatewayException,
   BadRequestException,
@@ -817,6 +818,7 @@ export class CotizacionesService {
       new Prisma.Decimal(0),
     );
     const fiscalSettings = await this.taxes.getCompanyFiscalSettings(companyId);
+    if (fiscalSettings.taxEnabled) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes');
     const defaultPriceMode = this.taxes.resolvePriceMode(fiscalSettings);
     const taxCalculation = this.taxes.calculatorService.calculate({
       taxEnabled: fiscalSettings.taxEnabled,
@@ -976,6 +978,7 @@ export class CotizacionesService {
     }
 
     const fiscalSettings = await this.taxes.getCompanyFiscalSettings(companyId);
+    if (fiscalSettings.taxEnabled) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes');
     const defaultPriceMode = this.taxes.resolvePriceMode(fiscalSettings);
     let includeItbis = current.includeItbis;
     let itbisRate = new Prisma.Decimal(current.itbisRate);

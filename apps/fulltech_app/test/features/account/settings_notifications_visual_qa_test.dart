@@ -24,6 +24,7 @@ import 'package:daleventa_pos/core/widgets/compact_square_switch.dart';
 import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/company/company_settings_feedback.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
+import 'package:daleventa_pos/core/license/license_repository.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
@@ -263,6 +264,9 @@ Future<void> _pumpCompanySettingsScreen(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        effectiveLicenseFeaturesProvider.overrideWith((ref, id) async => {
+          'ecf': true, 'taxes': true, 'uom': true, 'wholesale': true, 'multiWarehouse': true,
+        }),
         companySettingsProvider.overrideWith((_) async => initialSettings),
         companySettingsRepositoryProvider.overrideWithValue(repository),
         authStateProvider.overrideWith((ref) => _TestAuthController(ref)),

@@ -208,6 +208,22 @@ describe('UsageTelemetryService reliable outbox', () => {
     );
   });
 
+  it('records a new installed version without waiting for the old version throttle', async () => {
+    const { service, prisma } = buildService();
+    const request = { user: { companyId }, path: '/sales', method: 'GET', headers: {
+      'x-client-device-id': 'same-installation', 'x-client-platform': 'windows', 'x-client-app-version': '1.0.8+152',
+    } };
+    service.recordRequestUsage(request as any);
+    service.recordRequestUsage(request as any);
+    service.recordRequestUsage({ ...request, headers: { ...request.headers, 'x-client-app-version': '1.0.9+154' } } as any);
+    await Promise.resolve();
+    const calls = prisma.telemetryOutbox.create.mock.calls;
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c: any) => c[0].data.payload.app_version)).toEqual(['1.0.8+152', '1.0.9+154']);
+    expect(calls[0][0].data.dedupeKey).not.toBe(calls[1][0].data.dedupeKey);
+    expect(calls[1][0].data.payload.metadata.client_version_reported).toBe(true);
+  });
+
   it('claims pending events and delivers them through the Appyra batch endpoint', async () => {
     const fetchMock = jest.spyOn(global, 'fetch' as never).mockResolvedValue({
       ok: true,

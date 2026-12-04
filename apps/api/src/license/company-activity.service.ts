@@ -84,7 +84,23 @@ export class CompanyActivityService {
       for(const d of durations){const day=days.get(d.date);if(day)day.recordedSeconds=d.seconds;}
       const sessions=table[0]?.present ? await tx.$queryRaw<Array<{startedAt:Date;lastReportedAt:Date;recordedSeconds:number|null;platform:string;appVersion:string}>>`SELECT min(observed_at) AS "startedAt",max(observed_at) AS "lastReportedAt",floor(sum(extract(epoch FROM observed_at-active_from)))::int AS "recordedSeconds",min(platform) AS platform,min(app_version) AS "appVersion" FROM company_usage_pulses WHERE company_id=${id}::uuid AND observed_at>=${from} AND observed_at<=${now} GROUP BY session_id,stream_id ORDER BY max(observed_at) DESC LIMIT 20` : [];
       const latestBusiness=await tx.telemetryOutbox.findFirst({where:{companyId:id,eventType:{in:BUSINESS},occurredAt:{lte:now}},orderBy:{occurredAt:'desc'},select:{occurredAt:true}});
+      const devices = await tx.$queryRaw<Array<{deviceId:string;platform:string;appVersion:string|null;deviceName:string|null;lastReportedAt:Date}>>`
+        SELECT * FROM (
+          SELECT DISTINCT ON (payload_json->>'device_id')
+            left(payload_json->>'device_id',120) AS "deviceId",
+            left(payload_json->>'platform',24) AS platform,
+            CASE WHEN payload_json->'metadata'->>'client_version_reported'='true'
+              THEN left(payload_json->>'app_version',80) ELSE NULL END AS "appVersion",
+            nullif(left(payload_json->>'device_name',120),'') AS "deviceName",
+            occurred_at AS "lastReportedAt"
+          FROM telemetry_outbox
+          WHERE company_id=${id}::uuid AND occurred_at>=${from} AND occurred_at<=${now}
+            AND payload_json->>'device_id' LIKE 'client-%'
+            AND lower(payload_json->>'platform') IN ('windows','android','ios','web','pwa','macos','linux')
+          ORDER BY payload_json->>'device_id',occurred_at DESC,id DESC
+        ) installations ORDER BY "lastReportedAt" DESC LIMIT 50`;
       return {companyId:id,authority:'DALEVENTAS',asOf:now,timeZone:'America/Santo_Domingo',refreshAfterSeconds:60,
+        devices,
         inventory:{productsActive,productsArchived,users,usersEnabled,customers,warehouses,sales30Days:sales,quotations30Days:quotations},
         lastBusinessActivityAt:latestBusiness?.occurredAt??null,lastLoginAt:lastLogin?.occurredAt??null,lastAuthenticatedConnectionAt:lastConnection?.lastUsedAt??null,
         measurement:{status:!table[0]?.present?'not_installed':lastPulse?'recorded':this.enabled()?'awaiting_compatible_client':'disabled',collectionEnabled:this.enabled(),lastReportedAt:lastPulse?.observedAt??null,currentlyReporting:this.enabled() && !!lastPulse?.active && now.getTime()-lastPulse.observedAt.getTime()<=90000,resolutionSeconds:30,idleLimitSeconds:300,source:'authenticated_foreground_client',historicalDurationReconstructed:false,platforms:platforms.map(p=>p.platform),versions:versions.map(p=>p.appVersion).filter(Boolean)},
