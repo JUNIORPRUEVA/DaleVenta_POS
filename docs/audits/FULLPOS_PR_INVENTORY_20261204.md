@@ -138,3 +138,40 @@ controlada desde una versión real anterior. No distribuir los artefactos locale
 de validación, que usan destinos loopback/UAT.
 
 GO para revisión del PR; NO-GO para merge/despliegue automático y distribución.
+
+## Corrección del control HTTP de GitHub — PR #68
+
+El control `api-security` del run `47446004025` aprobó las pruebas generales y
+los contratos CRM/atómicos, pero sus tres suites fiscales HTTP fallaron: 44/44.
+La validación local inicial no había ejecutado ese paso E2E completo. Se reprodujo
+el mismo resultado localmente, sin alterar la implementación para hacerlo pasar.
+
+Causa: las bases desechables de esas suites aplican migraciones, pero no creaban
+el catálogo Básico ahora requerido por el registro. El POST de registro respondía
+503 antes de llegar a los escenarios fiscales. Además, sus empresas ficticias
+necesitan derechos comerciales fiscales explícitos, pues el nuevo Básico no los
+incluye. La solución no permite que Básico emita e-CF.
+
+Se añadió `apps/api/src/testing/fiscal-http-plans.ts` y se adaptó únicamente la
+preparación de estas tres suites. El helper crea un Básico restringido y un plan
+fiscal ficticio, y se niega a escribir fuera de bases loopback con los prefijos
+efímeros de esas suites. No se invoca el seed productivo. Se agregó una prueba
+HTTP que registra Básico, comprueba 403 sin cambios fiscales y solo permite
+activar después de una asignación explícita de plan fiscal dentro del fixture.
+
+Evidencias adicionales:
+
+- Mismo comando E2E de CI, las tres rutas originales y `--forceExit`: 3 suites,
+  45 pruebas PASS (44 originales más la regresión comercial).
+- Cuatro suites focalizadas de fixtures, registro, derechos e interceptor:
+  23 pruebas PASS. Incluyen rechazo de destinos no desechables antes de escribir.
+- `npm run api:build`: PASS después de la corrección; Prisma generate y TypeScript.
+- `git diff --check`: PASS. No se modificaron pruebas para omitir escenarios,
+  ni la lógica productiva de registro o derechos para aceptar las fixtures.
+- Logs: `C:/t/pr68-e2e-before.log`, `C:/t/pr68-e2e-after.log` y
+  `C:/t/pr68-fixtures-unit.log`.
+
+Las suites crean, migran y eliminan sus bases nuevas locales como ya hacían
+antes. No se ejecutaron migraciones productivas, ni se emitió ante DGII/DOSA,
+ni se cambiaron guardas, reglas comerciales, esquema, credenciales o flags del
+servidor. Los demás trabajos del PR permanecen conservados.
