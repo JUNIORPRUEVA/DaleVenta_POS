@@ -21,6 +21,7 @@ import { MetaCloudClient } from './notifications/meta-cloud.client';
 import { LicenseNotifierService } from './notifications/license-notifier.service';
 import { LicenseReminderScheduler } from './notifications/license-reminder.scheduler';
 import { LicenseAccessInterceptor } from './license-access.interceptor';
+import { CommercialFeatureInterceptor } from './plans/commercial-feature.interceptor';
 import { StorageModule } from '../storage/storage.module';
 
 @Global()
@@ -45,6 +46,7 @@ import { StorageModule } from '../storage/storage.module';
     LicenseNotifierService,
     LicenseReminderScheduler,
     { provide: APP_INTERCEPTOR, useClass: LicenseAccessInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: CommercialFeatureInterceptor },
   ],
   exports: [
     LicenseService,

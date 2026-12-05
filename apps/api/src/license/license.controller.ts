@@ -30,6 +30,13 @@ export class LicenseController {
   }
 
   @UseGuards(AuthGuard('jwt'), RolesGuard)
+  @Get('entitlements')
+  entitlements(@Req() req: Request) {
+    const user = req.user as TenantUser;
+    return this.licenses.getMyEntitlements(user);
+  }
+
+  @UseGuards(AuthGuard('jwt'), RolesGuard)
   @Get()
   getMyLicense(@Req() req: Request) {
     return this.licenses.getMyLicense(req.user as TenantUser);

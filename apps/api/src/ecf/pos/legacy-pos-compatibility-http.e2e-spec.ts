@@ -8,6 +8,7 @@ import { Client } from "pg";
 import request from "supertest";
 import { AppModule } from "../../app.module";
 import { PrismaService } from "../../prisma/prisma.service";
+import { seedFiscalHttpPlans, assignFiscalHttpPlan } from "../../testing/fiscal-http-plans";
 
 /**
  * COMPATIBILIDAD DEL POS TRADICIONAL con el módulo e-CF.
@@ -124,6 +125,7 @@ uat("POS tradicional — compatibilidad con e-CF (HTTP + PostgreSQL)", () => {
     );
     await app.init();
     prisma = app.get(PrismaService);
+    await seedFiscalHttpPlans(prisma);
 
     unitId = `UNIT_${randomUUID().slice(0, 8)}`;
     await prisma.unitOfMeasure.create({
@@ -184,6 +186,7 @@ uat("POS tradicional — compatibilidad con e-CF (HTTP + PostgreSQL)", () => {
         country: "DO",
       })
       .expect(201);
+    await assignFiscalHttpPlan(prisma, res.body.activeCompany.id);
     return {
       token: res.body.accessToken as string,
       userId: res.body.user.id as string,

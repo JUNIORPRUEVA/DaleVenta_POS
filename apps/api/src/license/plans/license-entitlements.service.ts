@@ -16,8 +16,9 @@ export type EffectiveEntitlements = {
    * `plan`: la empresa tiene un plan asignado y sus limites son los del
    * catalogo. `none`: empresa antigua sin plan (prueba o piloto); no se le
    * recorta nada para no romper a quien ya estaba trabajando.
+   * `invalid`: hay código asignado, pero no existe en el catálogo; no concede funciones.
    */
-  source: 'plan' | 'none';
+  source: 'plan' | 'none' | 'invalid';
   maxUsers: number;
   maxProducts: number;
   maxWarehouses: number;
@@ -134,11 +135,11 @@ export class LicenseEntitlementsService {
   }
 
   /**
-   * Se llama antes de **encender** un interruptor. Apagar siempre esta
+   * Se llama antes de encender un interruptor o usar una función. Apagar siempre esta
    * permitido: nadie queda atrapado dentro de una funcion.
    */
-  async assertFeatureAllowed(companyId: string, feature: LicenseFeature) {
-    const entitlements = await this.getEntitlements(companyId);
+  async assertFeatureAllowed(companyId: string, feature: LicenseFeature, db: Prisma.TransactionClient = this.prisma) {
+    const entitlements = await this.getEntitlements(companyId, db);
     if (isFeatureIncluded(entitlements, feature)) return entitlements;
     throw new ForbiddenException({
       code: 'PLAN_FEATURE_NOT_INCLUDED',
@@ -146,6 +147,48 @@ export class LicenseEntitlementsService {
       feature,
       planCode: entitlements.planCode,
     });
+  }
+
+  async assertMultiWarehouseAllowed(companyId: string, db: Prisma.TransactionClient = this.prisma) {
+    const entitlements = await this.getEntitlements(companyId, db);
+    if (entitlements.source === 'none' || entitlements.multiWarehouse) return entitlements;
+    throw new ForbiddenException({ code: 'PLAN_FEATURE_NOT_INCLUDED', feature: 'multiWarehouse',
+      message: 'Tu plan no incluye múltiples almacenes. Puedes consultar tus opciones en Planes.' });
+  }
+
+  /** Serializes reservations for E31/E32/E34. TEST and uncapped grants do not
+   * consume commercial quota. Call inside the document's own transaction. */
+  async lockEcfQuota(companyId: string, environment: string, db: Prisma.TransactionClient) {
+    let rights = await this.assertFeatureAllowed(companyId, 'ecf', db);
+    if (environment === 'PRODUCTION' && rights.ecfMonthlyQuota !== null) {
+      await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`daleventas:quota:ecf:${companyId}`})) IS NULL AS locked`;
+      rights = await this.assertFeatureAllowed(companyId, 'ecf', db);
+    }
+    return rights;
+  }
+
+  async assertEcfMonthlySlot(companyId: string, environment: string, db: Prisma.TransactionClient,
+    rights: EffectiveEntitlements, now = new Date()) {
+    if (environment !== 'PRODUCTION' || rights.source === 'none' || rights.ecfMonthlyQuota === null) return;
+    const { from, until } = ecfQuotaMonth(now);
+    // Pending documents retain their reservation across a month boundary. An
+    // uncertain outcome never frees capacity. Accepted documents count by their
+    // fiscal acceptance log; legacy rows without that log use their creation date.
+    const acceptedThisMonth: Prisma.EcfElectronicDocumentStatusLogWhereInput = {
+      companyId, statusAfter: 'DGII_ACCEPTED', createdAt: { gte: from, lt: until },
+    };
+    const current = await db.ecfElectronicDocument.count({ where: {
+      companyId, environment: 'PRODUCTION', documentType: { in: ['E31', 'E32', 'E34'] },
+      OR: [
+        { status: { notIn: ['DGII_ACCEPTED', 'DGII_REJECTED', 'PROVIDER_REJECTED', 'CANCELLED'] } },
+        { status: 'DGII_ACCEPTED', statusLogs: { some: acceptedThisMonth } },
+        { status: 'DGII_ACCEPTED', createdAt: { gte: from, lt: until },
+          statusLogs: { none: { companyId, statusAfter: 'DGII_ACCEPTED' } } },
+      ],
+    } });
+    if (current >= rights.ecfMonthlyQuota) throw new ForbiddenException({ code: 'PLAN_LIMIT_ECF_MONTHLY',
+      message: 'Alcanzaste el cupo mensual de comprobantes electrónicos de tu plan. Revisa tus opciones en Planes.',
+      current, limit: rights.ecfMonthlyQuota });
   }
 
   /**
@@ -164,6 +207,13 @@ export class LicenseEntitlementsService {
       planCode: entitlements.planCode,
     });
   }
+}
+
+/** Calendar month in República Dominicana (UTC−4), independent of host zone. */
+export function ecfQuotaMonth(now: Date) {
+  const local = new Date(now.getTime() - 4 * 3600000);
+  const year = local.getUTCFullYear(), month = local.getUTCMonth();
+  return { from: new Date(Date.UTC(year, month, 1, 4)), until: new Date(Date.UTC(year, month + 1, 1, 4)) };
 }
 
 export function isFeatureIncluded(
@@ -186,7 +236,7 @@ export function buildEntitlements(
       ? override
       : null;
   const planName = plan?.name ?? null;
-  const source: 'plan' | 'none' = plan ? 'plan' : 'none';
+  const source = plan ? 'plan' : company.planCode ? 'invalid' : 'none';
   const baseUsers = plan?.maxUsers ?? company.maxUsers;
   const baseProducts = plan?.maxProducts ?? company.maxProducts;
   const baseWarehouses = plan?.maxWarehouses ?? company.maxWarehouses ?? 1;
@@ -200,14 +250,14 @@ export function buildEntitlements(
     maxWarehouses: baseWarehouses + (activeOverride?.extraWarehouses ?? 0),
     // Sin plan (empresa anterior al catalogo) no se recorta nada. Con plan, la
     // funcion la da el catalogo o una excepcion vigente.
-    multiWarehouse: plan
-      ? plan.multiWarehouse || (activeOverride?.allowMultiWarehouse ?? false)
-      : true,
+    multiWarehouse: source === 'none' || (source === 'plan' &&
+      (plan!.multiWarehouse || (activeOverride?.allowMultiWarehouse ?? false))),
     features: {
-      ecf: (plan?.ecf ?? false) || (activeOverride?.allowEcf ?? false),
-      taxes: (plan?.taxes ?? false) || (activeOverride?.allowTaxes ?? false),
-      wholesale: (plan?.wholesale ?? false) || (activeOverride?.allowWholesale ?? false),
-      uom: (plan?.uom ?? false) || (activeOverride?.allowUom ?? false),
+      ecf: source !== 'invalid' && ((plan?.ecf ?? false) || (activeOverride?.allowEcf ?? false)),
+      taxes: source !== 'invalid' && ((plan?.taxes ?? false) || (activeOverride?.allowTaxes ?? false) ||
+        (plan?.ecf ?? false) || (activeOverride?.allowEcf ?? false)),
+      wholesale: source !== 'invalid' && ((plan?.wholesale ?? false) || (activeOverride?.allowWholesale ?? false)),
+      uom: source !== 'invalid' && ((plan?.uom ?? false) || (activeOverride?.allowUom ?? false)),
     },
     ecfMonthlyQuota: plan?.ecfMonthlyQuota ?? null,
     overrideApplied: !!activeOverride,

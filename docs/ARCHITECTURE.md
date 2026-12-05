@@ -1,5 +1,12 @@
 # FullPOS Cloud Architecture
 
+Updater recovery candidate (2026-12-04): /desktop-updates/check is an exact GET-only
+NGINX route to the existing public manifest handler through Docker service DNS.
+It strips request credentials/body and is not a general backend proxy. Desktop
+fallback is fixed to the owned HTTPS host and only attached to the official
+production API; main API/authentication and all existing proxy routes are unchanged.
+See docs/audits/UPDATER_RECOVERY_20261204.md for validation and rollout gates.
+
 Last audited: 2026-09-02.
 
 ## High-Level Architecture
@@ -567,3 +574,33 @@ remain authoritative. When auto-enrollment is enabled, an absent company scope
 means all eligible companies; explicit empty/allowlisted scopes remain restrictive.
 The platform company projection exposes valid credential counts and last use,
 not keys. An enabled flag or zero incidents is not proof of a healthy installation.
+
+### Effective plan enforcement and reported installations (2026-12-03 candidate)
+
+LicenseEntitlementsService remains the shared resolver for catalog rights and
+unexpired company overrides. The authenticated HTTP commercial interceptor
+protects feature mutation entry points; e-CF preparation/admission/first dispatch,
+tax settings, pricing, product units and sales also validate at their service
+boundaries. A stored module flag cannot replace a paid or granted right.
+
+Production e-CF reservations serialize on a company advisory transaction lock
+before the idempotency lookup/document insertion. Existing operations are returned
+without consuming another slot. Quota is derived from the company's fiscal rows
+and acceptance logs; no new counters or schema changes are introduced. Compound
+POS transactions retain their financial, stock, numbering and draft rollback.
+Standalone orchestration retains its existing committed-numbering failure policy.
+
+The additive GET /license/entitlements endpoint derives company identity only
+from authentication. Flutter scopes its cached rights by company and cancels
+requests on disposal. The activity read model adds a bounded, company-scoped
+projection of recent installation reports from existing telemetry. Periodic
+module-event deduplication is bounded by time and version so a prior event cannot
+freeze an installation at its first reported build. CRM and the existing private
+bridge transport this additive projection; no device tokens or credentials are
+returned. This candidate performs no production migration or rollout.
+
+New AuthService.registerBusiness transactions resolve the existing basico catalog
+row and persist its code, version and resource limits with the new trial company.
+Missing catalog configuration aborts before creation; existing NULL-plan companies
+remain unchanged under the owner's temporary compatibility decision. No dates,
+mass backfill or new schema are used to infer legacy eligibility.

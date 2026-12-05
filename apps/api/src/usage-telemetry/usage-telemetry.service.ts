@@ -146,7 +146,7 @@ export class UsageTelemetryService implements OnModuleInit, OnModuleDestroy {
     const headers = req.headers;
     const client = this.requestClientContext(req);
     const featureCode = this.featureCodeFromPath(req.path || req.url || '');
-    const throttleKey = `${companyId}:${client.deviceId}:${client.platform}:${featureCode}`;
+    const throttleKey = `${companyId}:${client.deviceId}:${client.platform}:${featureCode}:${client.appVersion}`;
     if (this.isRequestTelemetryThrottled(throttleKey)) return;
 
     void this.enqueueEvent({
@@ -165,10 +165,13 @@ export class UsageTelemetryService implements OnModuleInit, OnModuleDestroy {
         device_family: client.deviceFamily,
         device_name: client.deviceName,
         app_version: client.appVersion,
+        client_version_reported: Boolean(this.headerValue(req.headers['x-client-app-version'])),
         os_version: client.osVersion,
         telemetry_reason: 'coarse_module_usage',
       },
-      dedupeKey: throttleKey,
+      // A permanent key froze the installation at its first reported version.
+      // Keep bounded per-window deduplication, including across API workers.
+      dedupeKey: `module:${this.shortHash(throttleKey)}:${Math.floor(Date.now() / this.requestTelemetryThrottleMs)}`,
     }).catch((error) => {
       this.logger.debug(`Module usage telemetry skipped: ${this.errorMessage(error)}`);
     });

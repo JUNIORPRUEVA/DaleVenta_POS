@@ -178,10 +178,14 @@ export class WarehousesService {
   async activate(user: TenantUser, id: string) {
     const companyId = requireTenant(user);
     await this.assertMultiWarehouseEnabled(companyId);
-    await this.ensureWarehouse(companyId, id);
-    return this.prisma.warehouse.update({
-      where: { id },
-      data: { isActive: true, deactivatedAt: null, deactivatedById: null },
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM companies WHERE id = ${companyId}::uuid FOR UPDATE`;
+      await this.assertMultiWarehouseEnabled(companyId, tx);
+      const warehouse = await this.ensureWarehouse(companyId, id, tx);
+      if (warehouse.isActive) return warehouse;
+      await this.assertWarehouseSlot(tx, companyId);
+      return tx.warehouse.update({ where: { id },
+        data: { isActive: true, deactivatedAt: null, deactivatedById: null } });
     });
   }
 
@@ -656,18 +660,16 @@ export class WarehousesService {
     );
   }
 
-  private async assertMultiWarehouseEnabled(companyId: string) {
-    const company = await this.prisma.company.findUnique({
+  private async assertMultiWarehouseEnabled(companyId: string, db: Tx | PrismaService = this.prisma) {
+    const entitlements = await this.entitlements.getEntitlements(companyId, db);
+    const company = await db.company.findUnique({
       where: { id: companyId },
       select: { multiWarehouseEnabled: true },
     });
-    if (company?.multiWarehouseEnabled === true) return;
+    if (company?.multiWarehouseEnabled === true && entitlements.multiWarehouse) return;
 
-    // El interruptor de la empresa esta apagado. Si ademas el plan no incluye
-    // multi-almacen, la respuesta correcta es 403 «no incluido en el plan»
-    // (antes salia un 400 que parecia un error del cliente). **Los permisos no
-    // cambian**: en los dos casos la operacion sigue sin permitirse.
-    const entitlements = await this.entitlements.getEntitlements(companyId);
+    // El plan y el interruptor son controles independientes. Un interruptor
+    // guardado anteriormente no puede sustituir un derecho comercial vigente.
     if (!entitlements.multiWarehouse) {
       throw new ForbiddenException({
         code: "PLAN_FEATURE_NOT_INCLUDED",

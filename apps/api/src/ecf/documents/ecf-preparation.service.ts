@@ -21,6 +21,7 @@ import { EcfDocumentIdempotencyService } from "./ecf-document-idempotency.servic
 import { EcfEmissionService } from "./ecf-emission.service";
 import { EcfSequenceService } from "./ecf-sequence.service";
 import { dec } from "../fiscal-core/ecf-money";
+import { LicenseEntitlementsService } from "../../license/plans/license-entitlements.service";
 
 export type EcfPreparationInput = {
   saleId: string;
@@ -550,6 +551,7 @@ export class EcfPreparationService {
         "La facturación electrónica está apagada para esta empresa.",
       );
     }
+    await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'ecf', transaction ?? this.prisma);
     if (config.environment === EcfEnvironment.PRODUCTION) {
       if (!config.productionEnabled || config.provider !== "DOSA" || config.certificationStatus !== "PRODUCTION_READY" ||
           process.env.DOSA_PRODUCTION_EMISSION_ENABLED !== "true" || process.env.DOSA_CONFIRMED_DGII_OUTCOMES_ENABLED !== "true") {
