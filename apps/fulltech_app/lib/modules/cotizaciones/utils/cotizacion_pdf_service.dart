@@ -93,21 +93,17 @@ CotizacionPdfViewData buildCotizacionPdfViewData({
   final productDiscount = _roundMoney(
     cotizacion.items.fold<double>(0, (sum, item) => sum + item.discountAmount),
   );
-  final netRevenue = _roundMoney(
-    fiscal
-        ? cotizacion.taxableBase + cotizacion.exemptAmount
-        : cotizacion.subtotal,
-  );
-  final totalNetDiscount = _roundMoney(
-    fiscal ? subtotal - netRevenue : cotizacion.discountAmount,
-  );
-  final inferredGeneralDiscount = _roundMoney(
-    totalNetDiscount - productDiscount,
-  );
+  // Prices may include ITBIS: subtracting the net taxable base from their
+  // subtotal would incorrectly count that tax as another commercial discount.
+  // Use the explicit general discount; legacy fiscal snapshots can supply the
+  // recorded combined discount, never a difference between gross and net.
+  final recordedGeneralDiscount = cotizacion.globalDiscountAmount > 0
+      ? cotizacion.globalDiscountAmount
+      : fiscal
+      ? cotizacion.fiscalDiscountAmount - productDiscount
+      : 0.0;
   final generalDiscount = _roundMoney(
-    inferredGeneralDiscount > 0
-        ? inferredGeneralDiscount
-        : cotizacion.globalDiscountAmount,
+    recordedGeneralDiscount > 0 ? recordedGeneralDiscount : 0,
   );
   final shouldCalculateLineFiscal =
       fiscal &&
