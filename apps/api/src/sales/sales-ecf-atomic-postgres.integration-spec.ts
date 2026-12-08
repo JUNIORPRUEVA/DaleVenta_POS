@@ -8,6 +8,9 @@ import { EcfPreparationService } from "../ecf/documents/ecf-preparation.service"
 import { isEcfEphemeralTestTarget } from "../ecf/ecf-local-target";
 import { SalesService } from "./sales.service";
 import * as fiscalMapper from "../ecf/fiscal-core/alanube-dom.mapper";
+import { EcfSaleFiscalAdapter } from "../ecf/pos/ecf-sale-fiscal.adapter";
+import { mapSaleSnapshotToEcfDocument } from "../ecf/pos/ecf-sale-adapter";
+import { mapEcfToDosaDraft } from "../ecf/provider/dosa/dosa-ecf.mapper";
 
 const local = process.env.ECF_POSTGRES_UAT === "true" ? describe : describe.skip;
 local("atomic electronic checkout on owned PostgreSQL, with no external emission", () => {
@@ -111,6 +114,44 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect((document.payloadSummary as any).emission.payload.idDoc.sequenceDueDate).toBe(sequenceDueDate);
     const range = await db.ecfSequence.findFirstOrThrow({where:{companyId:f.companyId,documentType:"E31",environment:"PRODUCTION"}});
     expect(range.validUntil).toBeNull();expect(range.startNumber).toBe(1);expect(range.endNumber).toBe(10);expect(range.nextNumber).toBe(2);
+  });
+  it.each(["PRODUCT", "SERVICE"] as const)("prepares a manual %s without touching stock and retains idempotency", async manualItemType => {
+    const f = await fixture();
+    const dto = { ...f.dto, items: [{ productName: "Synthetic manual line", qty: 1, priceSoldUnit: 100, costUnitSnapshot: 0, manualItemType }] };
+    const sale = await sales.create(f.user, dto);
+    const replay = await sales.create(f.user, dto);
+    expect(replay.id).toBe(sale.id);
+    expect(sale.items[0].itemTypeSnapshot).toBe(manualItemType);
+    expect(sale.items[0].inventoryTrackedSnapshot).toBe(false);
+    expect(await db.ecfElectronicDocument.count({where:{companyId:f.companyId,sourceId:sale.id}})).toBe(1);
+    expect(await db.inventoryMovement.count({where:{companyId:f.companyId}})).toBe(0);
+    expect(await db.ecfSequenceAuditLog.count({where:{companyId:f.companyId,action:"ALLOCATED"}})).toBe(1);
+    const snapshot = await new EcfSaleFiscalAdapter(db).build(f.user,
+      {saleId:sale.id,documentType:"E31"});
+    expect(snapshot.ok).toBe(true);
+    if (!snapshot.ok) throw Error(snapshot.code);
+    const json = mapEcfToDosaDraft(mapSaleSnapshotToEcfDocument(snapshot.value.snapshot),
+      {encf:"E310000000001",paymentType:1,incomeType:1,sequenceDueDate:f.dto.sequenceDueDate});
+    expect(json.ok).toBe(true);
+    if (!json.ok) throw Error(json.blockedReason);
+    expect(json.draft.body.detallesItems[0].indicadorBienoServicio).toBe(manualItemType === "PRODUCT" ? 1 : 2);
+    expect(await db.ecfElectronicDocumentAttempt.count({where:{companyId:f.companyId,operation:"SEND_TO_PROVIDER"}})).toBe(0);
+  });
+  it("rejects an old client's unclassified manual E31 before creating financial records", async () => {
+    const f = await fixture();
+    await expect(sales.create(f.user, { ...f.dto, items: [{ productName: "Unclassified", qty: 1, priceSoldUnit: 100, costUnitSnapshot: 0 }] }))
+      .rejects.toThrow("Producto o Servicio");
+    await expectUntouched(f);
+  });
+  it("continues to allow a normal manual sale without fiscal classification", async () => {
+    const f = await fixture();
+    await db.ecfCompanyConfiguration.update({where:{companyId:f.companyId},
+      data:{allowSalesWithoutEcf:true}});
+    const sale = await sales.create(f.user, { ...f.dto, fiscalVoucherType: "NORMAL",
+      items: [{ productName: "Normal manual", qty: 1, priceSoldUnit: 100, costUnitSnapshot: 0 }] });
+    expect(sale.fiscalVoucherType).toBe("NORMAL");
+    expect(sale.taxAmount.toString()).toBe("18");
+    expect(await db.ecfElectronicDocument.count({where:{companyId:f.companyId}})).toBe(0);
   });
   it("rejects a client date different from its own authorization before any business effect", async () => {
     const f = await fixture();

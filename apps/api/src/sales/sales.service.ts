@@ -45,6 +45,7 @@ import {
 } from "./dto/create-sale.dto";
 import { CreateSalePdfShareLinkDto } from "./dto/create-sale-pdf-share-link.dto";
 import { deriveCashTenderChange } from "./cash-change.util";
+import { resolveQuotationLineClassifications } from "./manual-item-classification.util";
 import { MONEY_EPSILON } from "../common/utils/sale-credit-payment.util";
 import { parseServerInstant } from "../common/utils/business-time.util";
 import {
@@ -1719,8 +1720,23 @@ export class SalesService {
       products.map((product) => [product.id, product]),
     );
 
+    // Declaraciones del vendedor alineadas con las partidas manuales de la
+    // cotización por contenido, no por posición: el orden guardado no está
+    // garantizado cuando varias filas comparten `createdAt`.
+    const quotationManualTypes = sourceQuotation
+      ? resolveQuotationLineClassifications(
+          dto.items,
+          sourceQuotation.items.map((item) => ({
+            productId: item.productId,
+            productNameSnapshot: item.productNameSnapshot,
+            qty: item.qty,
+            unitPrice: item.unitPrice,
+          })),
+        )
+      : [];
+
     let normalizedItems: NormalizedSaleItem[] = sourceQuotation
-      ? sourceQuotation.items.map((item) => {
+      ? sourceQuotation.items.map((item, index) => {
           const qty = new Prisma.Decimal(item.qty);
           const priceSoldUnit = new Prisma.Decimal(item.unitPrice);
           const costUnitSnapshot = new Prisma.Decimal(
@@ -1762,10 +1778,12 @@ export class SalesService {
             taxIncluded: item.taxIncluded,
             taxExempt: item.taxExempt,
             lineTotal,
-            // Congelado desde el producto en BD si aún existe; si no, queda sin
-            // confirmar (no se inventa a partir de otros datos).
+            // Congelado desde el producto en BD si aún existe; si no, se usa la
+            // declaración del vendedor para esa partida manual. Nunca se adivina.
             itemTypeSnapshot:
-              productMap.get(item.productId ?? "")?.itemType ?? null,
+              productMap.get(item.productId ?? "")?.itemType ??
+              quotationManualTypes[index] ??
+              null,
             inventoryTrackedSnapshot: this.resolveInventoryTrackedSnapshot(
               {
                 productId: item.productId ?? undefined,
@@ -2034,6 +2052,14 @@ export class SalesService {
 
     if (electronicType === "E31" && ((fiscalCustomerTaxId ?? "").replace(/\D/g, "").length < 9 || !fiscalCustomerName)) {
       throw new BadRequestException("La factura E31 requiere un cliente identificado con RNC/Cédula y nombre.");
+    }
+
+    if ((electronicType === "E31" || electronicType === "E32") &&
+        normalizedItems.some((item) => !item.itemTypeSnapshot)) {
+      throw new BadRequestException({
+        code: "ECF_LINE_CLASSIFICATION_UNCONFIRMED",
+        message: "Selecciona Producto o Servicio en cada partida manual antes de cobrar con comprobante electrónico.",
+      });
     }
 
     const payment = this.normalizeSalePayment(dto, totalSold);
@@ -3798,9 +3824,9 @@ export class SalesService {
       taxTreatment: "INHERIT" as const,
       taxRate: null,
       taxPriceMode: null,
-      // Partida fuera de inventario: no hay producto que declare una
-      // clasificación, así que queda sin confirmar.
-      itemTypeSnapshot: null,
+      // Declaración explícita del vendedor; nunca implica controlar inventario.
+      // Los clientes anteriores sin declaración conservan el valor desconocido.
+      itemTypeSnapshot: item.manualItemType ?? null,
       inventoryTrackedSnapshot: false,
     };
   }

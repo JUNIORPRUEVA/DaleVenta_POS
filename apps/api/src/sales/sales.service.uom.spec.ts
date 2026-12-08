@@ -2,6 +2,14 @@ import { Prisma } from "@prisma/client";
 import { SalesService } from "./sales.service";
 
 describe("SalesService UoM decimal foundation", () => {
+  it.each(["PRODUCT", "SERVICE", undefined])("preserves explicit manual classification %s without inventory", manualItemType => {
+    const service = serviceWith({});
+    const normalized = (service as any).normalizeItem({
+      productName: "Manual fixture", qty: 1, priceSoldUnit: 23300, costUnitSnapshot: 0, manualItemType,
+    }, 0, new Map());
+    expect(normalized.itemTypeSnapshot).toBe(manualItemType ?? null);
+    expect(normalized.inventoryTrackedSnapshot).toBe(false);
+  });
   const user = {
     id: "user-a",
     role: "ADMIN",

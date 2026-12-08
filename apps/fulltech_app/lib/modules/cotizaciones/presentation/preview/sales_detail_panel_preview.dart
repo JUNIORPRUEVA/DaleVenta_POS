@@ -487,6 +487,7 @@ class _SalesDetailPanelPreviewState extends State<SalesDetailPanelPreview> {
                                   required unit,
                                   required unitPrice,
                                   required externalCost,
+                                  required manualItemType,
                                 }) => _notice('Agregar producto de ejemplo'),
                           )
                         : DesktopCalculatorPane(

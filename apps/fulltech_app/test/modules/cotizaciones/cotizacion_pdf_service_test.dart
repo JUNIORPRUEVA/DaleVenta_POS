@@ -135,32 +135,35 @@ void main() {
       expect(data.totals.taxAmount, 360);
     });
 
-    test('descuento general se infiere desde descuento fiscal total', () {
-      final data = buildCotizacionPdfViewData(
-        cotizacion: _quote(
-          taxableBase: 2300,
-          taxAmount: 414,
-          discountAmount: 200,
-          globalDiscountAmount: 200,
-          total: 2714,
-          items: [
-            _line(
-              name: 'Producto con descuento general',
-              price: 2500,
-              taxableBase: 2300,
-              tax: 414,
-              total: 2714,
-            ),
-          ],
-        ),
-        company: _company(),
-      );
+    test(
+      'descuento general registrado se conserva sin inferirlo de la base',
+      () {
+        final data = buildCotizacionPdfViewData(
+          cotizacion: _quote(
+            taxableBase: 2300,
+            taxAmount: 414,
+            discountAmount: 200,
+            globalDiscountAmount: 200,
+            total: 2714,
+            items: [
+              _line(
+                name: 'Producto con descuento general',
+                price: 2500,
+                taxableBase: 2300,
+                tax: 414,
+                total: 2714,
+              ),
+            ],
+          ),
+          company: _company(),
+        );
 
-      expect(data.totals.productDiscount, 0);
-      expect(data.totals.generalDiscount, 200);
-      expect(data.totals.taxableBase, 2300);
-      expect(data.totals.taxAmount, 414);
-    });
+        expect(data.totals.productDiscount, 0);
+        expect(data.totals.generalDiscount, 200);
+        expect(data.totals.taxableBase, 2300);
+        expect(data.totals.taxAmount, 414);
+      },
+    );
 
     test(
       'ambos descuentos simultaneamente no duplican el descuento general',
@@ -170,7 +173,7 @@ void main() {
             taxableBase: 1800,
             taxAmount: 324,
             discountAmount: 700,
-            globalDiscountAmount: 700,
+            globalDiscountAmount: 200,
             total: 2124,
             items: [
               _line(
@@ -192,6 +195,205 @@ void main() {
         expect(data.totals.taxAmount, 324);
       },
     );
+
+    test(
+      'ITBIS incluido no se convierte en descuento en el caso reportado',
+      () async {
+        final prices = [
+          2500.0,
+          250.0,
+          2700.0,
+          4900.0,
+          3500.0,
+          900.0,
+          8500.0,
+          3000.0,
+        ];
+        final quote = _quote(
+          priceMode: 'TAX_INCLUDED',
+          taxableBase: 21186.44,
+          taxAmount: 3813.56,
+          discountAmount: 1500,
+          globalDiscountAmount: 1500,
+          total: 25000,
+          items: [
+            for (var i = 0; i < prices.length; i++)
+              _line(
+                name: 'Producto ficticio ${i + 1}',
+                price: prices[i],
+                qty: i == 1 ? 2 : 1,
+                priceMode: 'TAX_INCLUDED',
+                taxIncluded: true,
+                fiscalSnapshot: false,
+              ),
+          ],
+        );
+        final data = buildCotizacionPdfViewData(cotizacion: quote);
+        expect(data.totals.subtotal, 26500);
+        expect(data.totals.generalDiscount, 1500);
+        expect(data.totals.taxableBase, 21186.44);
+        expect(data.totals.taxAmount, 3813.56);
+        expect(data.totals.total, 25000);
+        expect(data.lines.first.total, 2358.49);
+        expect(
+          data.lines.fold<double>(0, (sum, line) => sum + line.total),
+          closeTo(25000, 0.01),
+        );
+        expect(
+          data.lines.fold<double>(0, (sum, line) => sum + line.taxAmount),
+          closeTo(3813.56, 0.02),
+        );
+        final output = Platform.environment['FULLPOS_QUOTE_PDF_QA'];
+        if (output != null) {
+          await File(output).writeAsBytes(
+            await buildCotizacionPdf(
+              cotizacion: quote,
+              company: _company().copyWith(
+                companyName: 'Empresa ficticia · revisión',
+                rnc: '',
+                phone: '',
+                address: '',
+              ),
+            ),
+          );
+        }
+      },
+    );
+
+    test('ITBIS incluido sin descuento mantiene descuento cero', () {
+      final data = buildCotizacionPdfViewData(
+        cotizacion: _quote(
+          priceMode: 'TAX_INCLUDED',
+          taxableBase: 1000,
+          taxAmount: 180,
+          total: 1180,
+          items: [
+            _line(
+              name: 'Producto',
+              price: 1180,
+              priceMode: 'TAX_INCLUDED',
+              fiscalSnapshot: false,
+            ),
+          ],
+        ),
+      );
+      expect(data.totals.generalDiscount, 0);
+      expect(data.lines.single.total, 1180);
+      expect(data.lines.single.taxAmount, 180);
+    });
+
+    test('ITBIS incluido conserva descuentos por producto y general', () {
+      final data = buildCotizacionPdfViewData(
+        cotizacion: _quote(
+          priceMode: 'TAX_INCLUDED',
+          taxableBase: 1694.92,
+          taxAmount: 305.08,
+          discountAmount: 832,
+          globalDiscountAmount: 360,
+          total: 2000,
+          items: [
+            _line(
+              name: 'Precio negociado',
+              originalUnitPrice: 1416,
+              price: 1180,
+              qty: 2,
+              priceMode: 'TAX_INCLUDED',
+              fiscalSnapshot: false,
+            ),
+          ],
+        ),
+      );
+      expect(data.totals.productDiscount, 472);
+      expect(data.totals.generalDiscount, 360);
+      expect(data.lines.single.total, 2000);
+      expect(data.lines.single.taxAmount, 305.08);
+    });
+
+    test(
+      'mezcla exenta y gravada con ITBIS incluido distribuye solo el descuento real',
+      () {
+        final data = buildCotizacionPdfViewData(
+          cotizacion: _quote(
+            priceMode: 'TAX_INCLUDED',
+            taxableBase: 900,
+            taxAmount: 162,
+            exemptAmount: 450,
+            discountAmount: 168,
+            globalDiscountAmount: 168,
+            total: 1512,
+            items: [
+              _line(
+                name: 'Gravado',
+                price: 1180,
+                priceMode: 'TAX_INCLUDED',
+                fiscalSnapshot: false,
+              ),
+              _line(
+                name: 'Exento',
+                price: 500,
+                exempt: true,
+                fiscalSnapshot: false,
+              ),
+            ],
+          ),
+        );
+        expect(data.totals.generalDiscount, 168);
+        expect(data.lines[0].total, 1062);
+        expect(data.lines[0].taxAmount, 162);
+        expect(data.lines[1].total, 450);
+        expect(data.lines[1].taxAmount, 0);
+      },
+    );
+
+    test('snapshot antiguo usa descuento registrado sin inferir impuesto', () {
+      final data = buildCotizacionPdfViewData(
+        cotizacion: _quote(
+          taxableBase: 1800,
+          taxAmount: 324,
+          discountAmount: 700,
+          total: 2124,
+          items: [
+            _line(
+              name: 'Guardado',
+              originalUnitPrice: 2500,
+              price: 2000,
+              taxableBase: 1800,
+              tax: 324,
+              total: 2124,
+            ),
+          ],
+        ),
+      );
+      expect(data.totals.productDiscount, 500);
+      expect(data.totals.generalDiscount, 200);
+      expect(data.lines.single.total, 2124);
+      expect(data.lines.single.taxAmount, 324);
+    });
+
+    test('cotizacion ordinaria mantiene sus descuentos sin impuesto', () {
+      final data = buildCotizacionPdfViewData(
+        cotizacion: _quote(
+          fiscalTaxEnabled: false,
+          includeItbis: false,
+          taxableBase: 0,
+          taxAmount: 0,
+          globalDiscountAmount: 100,
+          total: 900,
+          items: [
+            _line(
+              name: 'Normal',
+              originalUnitPrice: 1500,
+              price: 1000,
+              fiscalSnapshot: false,
+            ),
+          ],
+        ),
+      );
+      expect(data.totals.productDiscount, 500);
+      expect(data.totals.generalDiscount, 100);
+      expect(data.totals.total, 900);
+      expect(data.totals.taxAmount, 0);
+    });
 
     test('mezcla exento y gravado conserva cada snapshot de linea', () {
       final data = buildCotizacionPdfViewData(

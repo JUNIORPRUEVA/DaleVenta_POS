@@ -993,9 +993,13 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       final price = num.tryParse('${value['priceSoldUnit']}')?.toDouble();
       if (qty == null || !qty.isFinite || qty <= 0 || price == null || !price.isFinite || price < 0) continue;
       restored.add(CotizacionItem(
+        manualItemType: value['manualItemType'] as String?,
         productId: '${value['productId'] ?? ''}',
         nombre: '${value['productName'] ?? value['name'] ?? 'Artículo recuperado'}',
-        imageUrl: value['imageUrl'] as String?, qty: qty, unitPrice: price,
+        imageUrl: value['imageUrl'] as String?,
+        originalUnitPrice:
+            num.tryParse('${value['originalUnitPriceSnapshot']}')?.toDouble(),
+        qty: qty, unitPrice: price,
         costUnit: num.tryParse('${value['costUnitSnapshot']}')?.toDouble(),
         unitCodeSnapshot: '${value['unitCodeSnapshot'] ?? 'UNIT'}',
         unitNameSnapshot: '${value['unitNameSnapshot'] ?? 'Unidad'}',
@@ -1007,6 +1011,14 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     _selectedClientId = action.payload['customerId'] as String?;
     _note = '${action.payload['note'] ?? ''}';
     _generalDiscountAmount = num.tryParse('${action.payload['globalDiscountAmount']}')?.toDouble() ?? 0;
+    // A new request identity must never change the customer's fiscal choice.
+    final voucher = (action.payload['fiscalVoucherType'] ?? '').toString().trim().toUpperCase();
+    _selectedEcfMode = ecfPosFiscalModeFromCode(voucher);
+    _ecfModeChosenByUser = true;
+    _fiscalVoucherType = voucher;
+    _ecfSequenceDueDate = action.payload['sequenceDueDate'] as String?;
+    _fiscalCustomerTaxId = action.payload['fiscalCustomerTaxId'] as String? ?? '';
+    _fiscalCustomerName = action.payload['fiscalCustomerName'] as String? ?? '';
     // This is an editable NEW ticket: no original sale/request/session ID,
     // payment, fiscal number or confirmation is copied or submitted.
     _rememberWholesalePricingContext();
@@ -2568,6 +2580,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         ? null
         : _findOfficialProduct(item.productId);
     return SaleDraftItem(
+      manualItemType: item.manualItemType,
       product: official,
       productId: item.isExternal ? null : item.productId,
       productSource: item.productSource ?? official?.productSource,
@@ -4488,6 +4501,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         : const [UnitOfMeasureModel.unit];
     if (!mounted) return;
     var selectedUnit = _quickSaleInitialUnit(editingItem);
+    // Sin valor por defecto: la clasificación la declara el vendedor.
+    String? manualItemType = editingItem?.manualItemType;
     if (!unitOptions.any((unit) => unit.id == selectedUnit.id)) {
       selectedUnit = UnitOfMeasureModel.unit;
     }
@@ -4619,6 +4634,11 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                       ],
                     ),
                     const SizedBox(height: 18),
+                    if (_ecfActive)
+                      _ManualFiscalTypeSwitch(
+                        value: manualItemType,
+                        onChanged: (value) => setDialogState(() => manualItemType = value),
+                      ),
                     TextField(
                       controller: nameCtrl,
                       textInputAction: TextInputAction.next,
@@ -4793,6 +4813,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
     _commitExternalItem(
       name: name,
+      manualItemType: _ecfActive ? manualItemType : editingItem?.manualItemType,
       qty: qty,
       unit: selectedUnit,
       unitPrice: unitPrice,
@@ -4825,6 +4846,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   }
 
   void _commitExternalItem({
+    String? manualItemType,
     required String name,
     required double qty,
     required UnitOfMeasureModel unit,
@@ -4842,6 +4864,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
     _commitEditorChange(() {
       final next = CotizacionItem(
+        manualItemType: manualItemType ?? editingItem?.manualItemType,
         productId: '',
         nombre: name,
         imageUrl: null,
@@ -7507,7 +7530,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   /// avisa y no se cobra.
   Future<bool> _ensureEcfReadyBeforeCheckout() async {
     if (!_ecfActive) return true;
-    if (_ecfModes.isNotEmpty) return true;
+    if (_ecfModeForCheckout() != null) return true;
     _showSalesNotice(
       title: 'Comprobante no disponible',
       message:
@@ -7525,6 +7548,82 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   /// El vencimiento E31 viene de la autorización de la empresa. Normal no pide
   /// datos fiscales ni genera una operación e-CF.
   Future<bool> _confirmEcfModeForSale(EcfPosFiscalMode mode) async {
+    if (mode != EcfPosFiscalMode.normal) {
+      // Solo las partidas manuales sin clasificar. Las demás no se vuelven a
+      // preguntar ni se modifican.
+      final pending = <int>[
+        for (var index = 0; index < _items.length; index++)
+          if (_items[index].isExternal &&
+              !const ['PRODUCT', 'SERVICE'].contains(
+                _items[index].manualItemType,
+              ))
+            index,
+      ];
+      for (var position = 0; position < pending.length; position++) {
+        if (!mounted) return false;
+        final index = pending[position];
+        final item = _items[index];
+        String? selection = item.manualItemType;
+        final accepted = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (dialogContext) => StatefulBuilder(
+            builder: (dialogContext, setDialogState) => AlertDialog(
+              title: Text(
+                pending.length == 1
+                    ? 'Producto o servicio'
+                    : 'Producto o servicio (${position + 1} de ${pending.length})',
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.nombre,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'El comprobante electrónico declara cada partida como bien '
+                    'o servicio. Esta selección no controla inventario.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _ManualFiscalTypeSwitch(
+                    value: selection,
+                    onChanged: (value) =>
+                        setDialogState(() => selection = value),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton(
+                  onPressed: selection == null
+                      ? null
+                      : () => Navigator.pop(dialogContext, true),
+                  child: const Text('Confirmar'),
+                ),
+              ],
+            ),
+          ),
+        );
+        if (accepted != true || !mounted) return false;
+        final chosenType = selection;
+        if (chosenType == null) return false;
+        _commitEditorChange(
+          () => _items[index] = _items[index].copyWith(
+            manualItemType: chosenType,
+          ),
+        );
+      }
+    }
     if (mode.requiresBuyer &&
         !ecfBuyerIdentityComplete(_ecfBuyerTaxId, _ecfBuyerName)) {
       _showSalesNotice(
@@ -9880,6 +9979,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                       parseAmount: _parseAccountingInput,
                                       formatAmount: _formatAccountingInput,
                                       isAdmin: isAdmin,
+                                      electronicInvoicingEnabled: _ecfActive,
                                       measurementUnitsEnabled:
                                           _measurementUnitsEnabled,
                                       unitOptions: _quickSaleUnitOptions,
@@ -9894,6 +9994,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                             required unit,
                                             required unitPrice,
                                             required externalCost,
+                                            required manualItemType,
                                           }) {
                                             if (!_validateExternalItemInput(
                                               name: name,
@@ -9907,6 +10008,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                             }
                                             _commitExternalItem(
                                               name: name,
+                                              manualItemType: manualItemType,
                                               qty: qty,
                                               unit: unit,
                                               unitPrice: unitPrice,
@@ -15081,6 +15183,64 @@ int _desktopCatalogProductRow(int index, int columns) {
   return 2 + ((index - firstRowsCapacity) ~/ columns);
 }
 
+/// Clasificación fiscal de una partida manual: bien (`PRODUCT`) o servicio
+/// (`SERVICE`).
+///
+/// Empieza **sin selección** a propósito: el sistema no elige por el vendedor
+/// porque una clasificación equivocada se declara a la DGII. La clasificación
+/// fiscal no controla inventario; una partida manual puede venderse sin
+/// registrarla en existencias.
+class _ManualFiscalTypeSwitch extends StatelessWidget {
+  const _ManualFiscalTypeSwitch({required this.value, required this.onChanged});
+
+  final String? value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Clasificación fiscal',
+          style: theme.textTheme.labelLarge?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: const Color(0xFF334155),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('Producto'),
+              selected: value == 'PRODUCT',
+              onSelected: (_) => onChanged('PRODUCT'),
+            ),
+            ChoiceChip(
+              label: const Text('Servicio'),
+              selected: value == 'SERVICE',
+              onSelected: (_) => onChanged('SERVICE'),
+            ),
+          ],
+        ),
+        if (value == null)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Selecciona si es un bien o un servicio.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: const Color(0xFFB45309),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class DesktopManualItemPanel extends StatefulWidget {
   const DesktopManualItemPanel({
     super.key,
@@ -15089,6 +15249,7 @@ class DesktopManualItemPanel extends StatefulWidget {
     required this.parseAmount,
     required this.formatAmount,
     required this.isAdmin,
+    this.electronicInvoicingEnabled = false,
     required this.measurementUnitsEnabled,
     required this.unitOptions,
     required this.onCancel,
@@ -15100,6 +15261,7 @@ class DesktopManualItemPanel extends StatefulWidget {
   final double? Function(String raw) parseAmount;
   final String Function(num value) formatAmount;
   final bool isAdmin;
+  final bool electronicInvoicingEnabled;
   final bool measurementUnitsEnabled;
   final List<UnitOfMeasureModel> unitOptions;
   final VoidCallback onCancel;
@@ -15109,6 +15271,7 @@ class DesktopManualItemPanel extends StatefulWidget {
     required UnitOfMeasureModel unit,
     required double unitPrice,
     required double? externalCost,
+    required String? manualItemType,
   })
   onSubmit;
 
@@ -15117,6 +15280,7 @@ class DesktopManualItemPanel extends StatefulWidget {
 }
 
 class _DesktopManualItemPanelState extends State<DesktopManualItemPanel> {
+  String? _manualItemType;
   late final TextEditingController _nameCtrl;
   late final TextEditingController _qtyCtrl;
   late final TextEditingController _costCtrl;
@@ -15132,6 +15296,7 @@ class _DesktopManualItemPanelState extends State<DesktopManualItemPanel> {
   void initState() {
     super.initState();
     final item = widget.item;
+    _manualItemType = item?.manualItemType;
     _selectedUnit = widget.measurementUnitsEnabled
         ? item?.unitSnapshot ?? UnitOfMeasureModel.unit
         : UnitOfMeasureModel.unit;
@@ -15231,6 +15396,7 @@ class _DesktopManualItemPanelState extends State<DesktopManualItemPanel> {
       unit: _selectedUnit,
       unitPrice: _price,
       externalCost: _costCtrl.text.trim().isEmpty ? null : _cost,
+      manualItemType: widget.electronicInvoicingEnabled ? _manualItemType : widget.item?.manualItemType,
     );
   }
 
@@ -15358,6 +15524,9 @@ class _DesktopManualItemPanelState extends State<DesktopManualItemPanel> {
                 ],
               ),
               const SizedBox(height: 18),
+              if (widget.electronicInvoicingEnabled)
+                _ManualFiscalTypeSwitch(value: _manualItemType,
+                  onChanged: (value) => setState(() => _manualItemType = value)),
               _keyboardField(
                 focusNode: _nameFocus,
                 controller: _nameCtrl,
