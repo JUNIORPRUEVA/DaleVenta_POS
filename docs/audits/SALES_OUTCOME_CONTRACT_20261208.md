@@ -139,7 +139,7 @@ en desacuerdo ya se trataba como incierta.
 | `flutter analyze lib/...` (archivos tocados) | **No issues found** |
 | `flutter test test/modules/ventas test/features/offline test/core/offline test/core/errors` | **501 pasan, 3 omitidas, exit 0** (base: 482) |
 | `flutter test test/core test/modules/ventas test/modules/cotizaciones test/features/offline` | **1660 pasan, 5 omitidas, exit 0** |
-| PostgreSQL real aislado (17.9, puerto 55500, base `fullpos_ecf_ephemeral_test`) | migraciones aplicadas, 42 migraciones OK |
+| PostgreSQL real aislado (17.9, puerto 55500, base `fullpos_ecf_ephemeral_test`) | `prisma migrate deploy` + `validate` con exit 0 |
 | `sales-ecf-atomic-postgres.integration-spec.ts` (incluye 4 pruebas nuevas) | **24/24, exit 0** |
 | `npm run test:tenant` | **97/97, exit 0** |
 | `npm run test:security` | **30 pasan, 4 omitidas, exit 0** |
