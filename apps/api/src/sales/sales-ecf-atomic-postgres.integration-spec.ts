@@ -184,6 +184,26 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(0);
     expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId } })).toBe(0);
   });
+  it.each(["E31", "E32"])("a stock rejection with %s leaves no fiscal effect", async (type) => {
+    // El rechazo por existencias debe ser identico con o sin comprobante: no
+    // puede quedarse un documento, un intento de emision ni una secuencia
+    // consumida. Se alinea stock y almacen a 0 para forzar el rechazo real.
+    const f = await fixture();
+    await db.product.update({ where: { id: f.product.id }, data: { stock: 0 } });
+    await db.warehouseStock.updateMany({ where: { companyId: f.companyId }, data: { quantity: 0 } });
+    const rejection = await sales.create(f.user, { ...f.dto, fiscalVoucherType: type }).then(
+      () => null,
+      (error: { getResponse?: () => unknown }) => error,
+    );
+    expect((rejection!.getResponse as () => any)()).toMatchObject({
+      code: "INSUFFICIENT_WAREHOUSE_STOCK",
+    });
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocumentAttempt.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: type } })).nextNumber).toBe(1);
+  });
   it("a stock rejection leaves no sale, payment, cash, inventory or fiscal effect", async () => {
     // El incidente que originó la reparación: existencias insuficientes.
     // `Product.stock` y el almacén se alinean a 0 para que el rechazo sea el de

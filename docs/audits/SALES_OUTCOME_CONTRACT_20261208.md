@@ -139,9 +139,29 @@ en desacuerdo ya se trataba como incierta.
 | `flutter analyze lib/...` (archivos tocados) | **No issues found** |
 | `flutter test test/modules/ventas test/features/offline test/core/offline test/core/errors` | **501 pasan, 3 omitidas, exit 0** (base: 482) |
 | `flutter test test/core test/modules/ventas test/modules/cotizaciones test/features/offline` | **1660 pasan, 5 omitidas, exit 0** |
+| PostgreSQL real aislado (17.9, puerto 55500, base `fullpos_ecf_ephemeral_test`) | migraciones aplicadas, 42 migraciones OK |
+| `sales-ecf-atomic-postgres.integration-spec.ts` (incluye 4 pruebas nuevas) | **24/24, exit 0** |
+| `npm run test:tenant` | **97/97, exit 0** |
+| `npm run test:security` | **30 pasan, 4 omitidas, exit 0** |
+| Suites E32 sandbox (env-gated) sin `APP_ENV=uat` | 38 fallos por `E32_RECONCILIATION_UAT_REQUIRED` |
+| Las mismas suites con `APP_ENV=uat UAT_LOCAL_ONLY=true` | **41/41, exit 0** (fallo solo de entorno) |
 
-Evidencia: `.uat/evidence/sales-repair/after-tests.txt` y
-`.uat/evidence/sales-repair/regression-broad.txt`.
+Evidencia: `.uat/evidence/sales-repair/` (`after-tests.txt`,
+`regression-broad.txt`, `api-unit-sales-inventory.txt`, `api-tenant.txt`,
+`api-security.txt`).
+
+### Pruebas omitidas de la regresión amplia (las 5 identificadas)
+
+| Prueba | Motivo | ¿Toca ventas/caja/inventario? |
+| --- | --- | --- |
+| `core/api/env_uat_define_test.dart` | exige `--dart-define=API_BASE_URL=<UAT>` | No: comprueba la URL de entorno |
+| `core/app_update/phase17_https_update_bank_test.dart` | opt-in con candidate aislado + fixture TLS | No: actualizador |
+| `core/offline/offline_store_uat_copy_test.dart` | exige `FULLPOS_PHASE15_SQLITE_COPY=true` y una copia UAT en `C:\src\fullpos-offline-safe-48h` | **Sí, pero no ejecutada** |
+| `core/offline/offline_mayoreo_http_acceptance_test.dart` | exige `FULLPOS_COMBINED_HTTP_UAT=true` | **Sí, pero no ejecutada** |
+| `core/offline/phase16_process_worker_test.dart` | exige `FULLPOS_PHASE16_CHILD=true` (se relanza como hijo) | **Sí, pero no ejecutada** |
+
+Ya estaban omitidas antes de la reparación: ninguna de las cinco se añadió en
+esta rama. Se listan como **no aprobadas**.
 
 `checkout_cash_recovery_test.dart` sigue exigiendo que un resultado incierto
 bloquee el ticket original: los cuatro casos (`timeout`, `generic-conflict`,
@@ -153,12 +173,12 @@ bloquee el ticket original: los cuatro casos (`timeout`, `generic-conflict`,
 
 | Área | Estado | Motivo |
 | --- | --- | --- |
-| Consulta de solo lectura a producción (LANOTABAR, RD$2,033) | **NO EJECUTADA** | No hay credenciales ni acceso autorizado en esta sesión. No se asume que la venta no exista: el 409 dentro de la transacción lo hace muy probable, pero exige evidencia en la base de esa empresa |
-| Pruebas con PostgreSQL real (backend) | **NO EJECUTADAS** | Requieren `npm ci` y una base aislada; no se han arrancado en esta sesión |
-| Facturación electrónica end-to-end (E31/E32 contra proveedor/sandbox) | **NO EJECUTADA** | Prohibido emitir comprobantes reales; requiere entorno de sandbox |
-| Windows / Android / iOS / Web en dispositivo | **NO VALIDADO** | Aquí solo se ejecutaron pruebas automatizadas de Flutter |
-| UX de rechazos en ventas ya cobradas **offline** | **PENDIENTE DE DECISIÓN** | Hoy un rechazo por stock de una venta offline sigue pidiendo revisión humana (correcto: el cliente ya se fue con la mercancía). Cambiarlo es una decisión comercial/financiera |
-| Reconciliación masiva de pendientes antiguos | **NO IMPLEMENTADA** | Requiere simulación, respaldo y autorización expresa antes de tocar datos |
+| Consulta a producción (LANOTABAR, RD$2,033) | **NO EJECUTADA** | No hay credenciales en esta sesión. Se entrega `apps/api/scripts/audit/lanotabar-readonly.ts` (solo lectura, validado contra esquema real) para ejecución controlada. No se asume que la venta no exista |
+| Pruebas con PostgreSQL real (backend) | **EJECUTADAS** | Clúster aislado 17.9, base efímera; ver sección 6 |
+| Facturación electrónica end-to-end contra proveedor/sandbox real | **NO EJECUTADA** | Solo simulación: E31/E32 con `ALANUBE_ENABLE_REAL_CALLS=false`; ningún comprobante real |
+| Windows / Android / iOS / Web en dispositivo | **NO VALIDADO** | Solo pruebas automatizadas en el host Windows; sin emuladores ni navegador |
+| UX de rechazos en ventas ya cobradas **offline** | **PENDIENTE DE DECISIÓN** | Ver `docs/audits/OFFLINE_SAFE_48H_AUDIT_20261208.md` (3 alternativas, ninguna implementada) |
+| Reconciliación masiva de pendientes antiguos | **NO IMPLEMENTADA** | Requiere simulación, respaldo y autorización expresa |
 
 ---
 
@@ -196,14 +216,110 @@ esquema.
 
 ---
 
-## 10. Veredicto
+## 10. Evidencia en PostgreSQL real (lo que antes eran suposiciones)
+
+Clúster **aislado** creado con `initdb` en `C:\t\pg-sales-repair-20261208`
+(puerto 55500, usuario `ci`, autenticación local `trust`, sin relación con
+producción). Base `fullpos_ecf_ephemeral_test` con las migraciones del repo.
+
+Cuatro pruebas nuevas en `sales-ecf-atomic-postgres.integration-spec.ts`
+demuestran, con consultas reales:
+
+| Garantía | Cómo se comprobó |
+| --- | --- |
+| Rechazo por stock sin efectos | Tras `INSUFFICIENT_WAREHOUSE_STOCK`: 0 ventas, 0 partidas, 0 movimientos de caja, 0 movimientos de inventario, 0 documentos fiscales, 0 intentos de emisión, 0 auditoría de secuencia; `Product.stock` y `warehouseStock` siguen en 0 (nunca negativos); `ecfSequence.nextNumber` intacto |
+| Idempotencia estricta | Reintento con el mismo `clientRequestId` y partidas distintas → `IDEMPOTENCY_PAYLOAD_MISMATCH`; sigue habiendo 1 venta, 1 partida, 1 movimiento de inventario, 1 documento fiscal y 1 consumo de secuencia |
+| Dos terminales, última unidad | `Promise.allSettled`: exactamente 1 venta, 1 movimiento, stock 0; la otra recibe `INSUFFICIENT_WAREHOUSE_STOCK` |
+| Aislamiento multiempresa | Dos empresas con el MISMO `clientRequestId`: cada conciliación devuelve su propia venta; un intento de A consultado desde B responde `NOT_FOUND` |
+
+La prueba **solo se ejecuta** si la base es efímera
+(`isEcfEphemeralTestTarget()`) y `ALANUBE_ENABLE_REAL_CALLS=false`: no puede
+apuntar por accidente a una base real ni abrir conexiones al proveedor fiscal.
+
+---
+
+## 11. Auditoría de producción (preparada, no ejecutada)
+
+`apps/api/scripts/audit/lanotabar-readonly.ts`:
+
+- **Solo lectura**: no contiene `create`, `update`, `delete`, `upsert` ni
+  `$executeRaw`.
+- Filtra por empresa (`slug`), importe, ventana de días y, opcionalmente,
+  `clientRequestId` y nombre de producto.
+- Responde: ¿hay venta por RD$2,033? ¿partidas? ¿movimiento de caja?
+  ¿documento fiscal? ¿movimiento de inventario del producto? ¿existe el
+  `clientRequestId`?
+- Alcance: cuenta movimientos de caja cuyo `operationId` no corresponde a
+  ninguna venta de la misma empresa (la firma de un intento que llegó a caja
+  pero no se convirtió en venta).
+- Está acotado (`take 200`, barrido 5.000) e informa si truncó.
+- **Validado** ejecutándolo contra el esquema real de la base efímera.
+
+Limitación que debe quedar clara: un rechazo antes de escribir **no deja rastro
+en PostgreSQL**. Si el informe no encuentra venta ni movimiento, demuestra que el
+servidor no registró nada; **no** demuestra que el cajero no haya recibido
+efectivo.
+
+---
+
+## 12. Validación offline automatizada (SQLite real)
+
+`apps/fulltech_app/test/features/offline/offline_autosync_e2e_test.dart` (4
+pruebas, todas en verde):
+
+1. **Venta offline → reinicio → reconexión → sincronización automática.**
+   Se cobra sin red (política 48 h registrada), se comprueba la fila en
+   `offline_sales` (`status: pending`) y la acción `sales.create` con su
+   `clientRequestId` y `originCashSessionId`; se **cierra la base y se
+   reconstruyen los servicios** (arranque en frío); se reconecta y se ejecuta
+   `processPending()` (el mismo camino que dispara la app al arrancar, volver a
+   primer plano y recuperar conexión). Resultado: un solo POST con la identidad
+   original, pendiente retirado, venta offline en `synced` con `serverId` y
+   **cero intentos sin resolver** (no hay nada que revisar en el Centro de
+   recuperación).
+2. **Tres pendientes con un fallo transitorio.** Se encolan tres ventas; al
+   sincronizar, una falla por timeout. Queda en `error`, se reintenta con la
+   **misma** `clientRequestId` y las tres terminan sincronizadas exactamente una
+   vez.
+3. **Respuesta perdida.** El servidor recibe la petición pero la respuesta se
+   pierde; el reintento reutiliza la misma clave (`['offline-lost',
+   'offline-lost']`) y no deja incidencias.
+4. **Continuidad comercial.** Con tres ventas pendientes, un carrito distinto se
+   cobra sin problema (4 pendientes, ninguna incidencia): una operación
+   individual no bloquea ventas nuevas.
+
+Límite: esto prueba el **cliente** (persistencia, reinicio, reenvío con identidad
+estable, limpieza del pendiente). La confirmación en PostgreSQL de venta, caja,
+inventario y Kardex se prueba en la API (sección 11) y está pendiente la prueba
+conjunta por HTTP contra el backend arrancado, que no se ejecutó en esta sesión.
+
+---
+
+## 13. Veredicto
 
 **NO APTO PARA PRODUCCIÓN todavía.**
 
-El defecto concreto del incidente está corregido y probado en el cliente, pero
-los criterios de aceptación de la misión exigen además: auditoría de producción
-del intento de RD$2,033, pruebas con PostgreSQL real, validación fiscal en
-sandbox y validación en al menos Windows y Android. Nada de eso se ha ejecutado
-en esta sesión.
+Corregido y probado: el rechazo por existencias ya no genera incidencia, la
+idempotencia y la atomicidad están demostradas en PostgreSQL real, el
+aislamiento multiempresa se probó con dos empresas y el mismo identificador, y
+el recorrido offline (persistencia, reinicio, reconexión, sincronización
+automática y no duplicación) está cubierto con SQLite real.
 
-**Apto para revisión y CI**, no para despliegue.
+Falta para producción, según los criterios de aceptación de la misión:
+
+1. Ejecutar el script de auditoría contra producción (o una copia) y confirmar
+   el estado real del intento de RD$2,033 y su alcance.
+2. Validación fiscal en sandbox real (aquí solo simulación con proveedor
+   deshabilitado).
+3. Prueba conjunta por HTTP: app ↔ API arrancada ↔ PostgreSQL (la API está
+   probada a nivel de servicio y la app a nivel de SQLite; falta el extremo a
+   extremo con red real).
+4. Validación en Android e iOS en dispositivo; la prueba de navegador (Chrome)
+   no completó en este entorno (`flutter test --platform chrome` se quedó en
+   «loading» y se canceló).
+5. Ejecutar las tres pruebas offline omitidas (copia SQLite UAT, mayoreo HTTP,
+   process worker) en su entorno.
+6. Decisión expresa sobre la política de ventas offline rechazadas
+   (`docs/audits/OFFLINE_SAFE_48H_AUDIT_20261208.md`, alternativa A recomendada).
+
+**Apto para revisión, CI y despliegue controlado tras los puntos anteriores.**
