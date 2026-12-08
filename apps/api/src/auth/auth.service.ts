@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
@@ -784,17 +785,31 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(password, 10);
     const fullName = `${firstName} ${lastName}`.trim();
     await this.prisma.$transaction(async (tx) => {
+      // Only new registrations receive the catalog baseline. Existing companies
+      // without a plan retain their legacy access; never backfill them here.
+      const initialPlan = await tx.licensePlan.findUnique({
+        where: { code: "basico" },
+      });
+      if (!initialPlan || !initialPlan.active) {
+        throw new ServiceUnavailableException({
+          code: "REGISTRATION_PLAN_UNAVAILABLE",
+          message: "No se pudo preparar el plan inicial. Intenta de nuevo más tarde.",
+        });
+      }
       const company = await tx.company.create({
         data: {
           name: commercialName,
           slug: await this.nextCompanySlug(tx, baseSlug),
           status: "ACTIVE",
           plan: "STANDARD",
+          planCode: initialPlan.code,
+          planCatalogVersion: initialPlan.version,
           licenseStatus: "TRIAL",
           trialStartedAt: new Date(),
           trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-          maxUsers: 2,
-          maxProducts: 100,
+          maxUsers: initialPlan.maxUsers,
+          maxProducts: initialPlan.maxProducts,
+          maxWarehouses: initialPlan.maxWarehouses,
           onboardingRequired: true,
           onboardingStatus: ONBOARDING_STATUS.WELCOME_PENDING,
           onboardingCompanyStep: ONBOARDING_STEP_STATUS.PENDING,

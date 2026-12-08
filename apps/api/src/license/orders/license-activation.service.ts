@@ -86,6 +86,7 @@ export class LicenseActivationService {
           taxEnabled: true,
           wholesalePriceListsEnabled: true,
           measurementUnitsEnabled: true,
+          multiWarehouseEnabled: true,
         },
       });
       if (!company) throw new NotFoundException('Empresa no encontrada');
@@ -113,6 +114,11 @@ export class LicenseActivationService {
       }, plan, override, now);
 
       const turnedOff: string[] = [];
+      if (!effective.features.ecf) {
+        const disabled = await tx.ecfCompanyConfiguration.updateMany({ where: { companyId, enabled: true }, data: { enabled: false } });
+        if (disabled.count) turnedOff.push('ecfEnabled');
+      }
+      if (company.multiWarehouseEnabled && !effective.multiWarehouse) turnedOff.push('multiWarehouseEnabled');
       const ecfEnabled = effective.features.ecf ? company.ncfEnabled : false;
       const taxesEnabled = effective.features.taxes ? company.taxEnabled : false;
       const wholesaleEnabled = effective.features.wholesale
@@ -149,6 +155,7 @@ export class LicenseActivationService {
           taxEnabled: taxesEnabled,
           wholesalePriceListsEnabled: wholesaleEnabled,
           measurementUnitsEnabled: uomEnabled,
+          ...(!effective.multiWarehouse ? { multiWarehouseEnabled: false } : {}),
         },
         select: { id: true },
       });

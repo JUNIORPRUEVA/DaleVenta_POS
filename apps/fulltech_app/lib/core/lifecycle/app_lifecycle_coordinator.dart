@@ -17,6 +17,7 @@ class AppLifecycleCoordinator {
   Future<Object?>? _sessionValidationFuture;
   Future<bool>? _licenseValidationFuture;
   Future<void>? _syncFuture;
+  Future<void>? _updateFuture;
 
   Future<Object?> runSessionValidation(Future<Object?> Function() task) {
     final existing = _sessionValidationFuture;
@@ -78,28 +79,42 @@ class AppLifecycleCoordinator {
     return future;
   }
 
-  Future<void> runUpdateCheck(Future<void> Function() task) {
+  Future<void> runUpdateCheck(
+    Future<void> Function() task, {
+    bool Function()? succeeded,
+  }) {
+    final existing = _updateFuture;
+    if (existing != null) return existing;
     final last = _lastUpdateCheckAt;
     if (last != null && _now().difference(last) < updateThrottle) {
       return Future<void>.value();
     }
 
-    _lastUpdateCheckAt = _now();
     // Defensa en profundidad: un fallo del actualizador no puede llegar al
     // `Zone` global. Ahí se convertía en una notificación al cliente, y en el
     // peor caso el propio manejador de errores volvía a fallar al persistir.
     // El diagnóstico se conserva en el log técnico.
-    return task().catchError((Object error, StackTrace stackTrace) {
-      try {
-        TraceLog.log(
-          'Lifecycle',
-          'update check failed and was isolated',
-          error: error,
-          stackTrace: stackTrace,
-        );
-      } catch (_) {
-        // Ignorado a propósito.
-      }
-    });
+    late final Future<void> future;
+    future = Future<void>.sync(task)
+        .then((_) {
+          if (succeeded?.call() ?? true) _lastUpdateCheckAt = _now();
+        })
+        .catchError((Object error, StackTrace stackTrace) {
+          try {
+            TraceLog.log(
+              'Lifecycle',
+              'update check failed and was isolated',
+              error: error,
+              stackTrace: stackTrace,
+            );
+          } catch (_) {
+            // Ignorado a propósito.
+          }
+        })
+        .whenComplete(() {
+          if (identical(_updateFuture, future)) _updateFuture = null;
+        });
+    _updateFuture = future;
+    return future;
   }
 }

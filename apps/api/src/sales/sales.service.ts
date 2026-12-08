@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadRequestException,
   ConflictException,
@@ -2035,6 +2036,12 @@ export class SalesService {
       if (fiscal.posBlockingCode === "ECF_PREPARATION_PERMISSION_REQUIRED") {
         throw new ForbiddenException("No tienes permiso para preparar comprobantes electrónicos.");
       }
+      if (fiscal.posBlockingCode === 'PLAN_FEATURE_NOT_INCLUDED' || fiscal.posBlockingCode === 'PLAN_LIMIT_ECF_MONTHLY') {
+        throw new ForbiddenException({ code: fiscal.posBlockingCode,
+          message: fiscal.posBlockingCode === 'PLAN_LIMIT_ECF_MONTHLY'
+            ? 'Alcanzaste el cupo mensual de comprobantes electrónicos de tu plan.'
+            : 'Tu plan no incluye facturación electrónica. Revisa tus opciones en Planes.' });
+      }
       if (!fiscal.posReady || !fiscal.posAvailableTypes.includes(electronicType as "E31" | "E32")) {
         throw new ConflictException({ code: "ECF_SALE_NOT_READY", message: "El comprobante electrónico no está disponible. Revisa la habilitación y la numeración antes de cobrar." });
       }
@@ -2077,6 +2084,9 @@ export class SalesService {
     perf?.mark("pre_transaction");
     try {
       const sale = await this.prisma.$transaction(async (tx) => {
+        if (fiscalSettings.taxEnabled) {
+          await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes', tx);
+        }
         const electronic = electronicType === "E31" || electronicType === "E32";
         let sequenceExpiry: Date | null = null;
         if (electronic) {

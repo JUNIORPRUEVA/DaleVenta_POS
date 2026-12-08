@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadRequestException,
   ConflictException,
@@ -398,6 +399,9 @@ export class ProductsService {
         ? (unitOfMeasureId ?? DEFAULT_UNIT_OF_MEASURE_ID)
         : DEFAULT_UNIT_OF_MEASURE_ID
     ).trim();
+    if (id !== DEFAULT_UNIT_OF_MEASURE_ID) {
+      await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'uom', tx);
+    }
     if (!id) {
       throw new BadRequestException("Unidad de medida inválida.");
     }

@@ -9,6 +9,8 @@ describe("POS e-CF readiness", () => {
 
   function setup(certificationStatus = "AUTHORIZED_SANDBOX", enabled = true) {
     const prisma = {
+      company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
+      licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
       ecfCompanyConfiguration: {
         findUnique: jest.fn().mockResolvedValue({
           enabled, provider: "DOSA", certificationStatus, environment: "SANDBOX", allowedTypes: ["E31", "E32", "E34"],

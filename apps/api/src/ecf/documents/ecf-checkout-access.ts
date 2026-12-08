@@ -1,5 +1,7 @@
 import { CompanyMemberStatus, Role, type EcfCompanyConfiguration, type Prisma } from "@prisma/client";
 import { requireTenant, type TenantUser } from "../../auth/tenant-context";
+import { LicenseEntitlementsService, isFeatureIncluded } from "../../license/plans/license-entitlements.service";
+import { ForbiddenException } from "@nestjs/common";
 
 /** Read-only admission policy shared by POS capabilities and sale creation.
  * Credential presence is checked here; secrets are opened only by dispatch.
@@ -20,6 +22,16 @@ export async function ecfCheckoutAccess(db: Prisma.TransactionClient, user: Tena
     }
   }
   if (process.env.DOSA_EMISSION_ENABLED !== "true") return blocked("ECF_EMISSION_DISABLED");
+  const entitlements = await new LicenseEntitlementsService(db as any).getEntitlements(companyId, db);
+  if (!isFeatureIncluded(entitlements, 'ecf')) return blocked('PLAN_FEATURE_NOT_INCLUDED');
+  try {
+    await new LicenseEntitlementsService(db as any).assertEcfMonthlySlot(companyId, config.environment, db, entitlements);
+  } catch (error) {
+    if (error instanceof ForbiddenException && (error.getResponse() as { code?: string }).code === 'PLAN_LIMIT_ECF_MONTHLY') {
+      return blocked('PLAN_LIMIT_ECF_MONTHLY');
+    }
+    throw error;
+  }
   if (config.environment === "PRODUCTION") {
     if (!config.productionEnabled || config.certificationStatus !== "PRODUCTION_READY" ||
         process.env.DOSA_PRODUCTION_EMISSION_ENABLED !== "true" || process.env.DOSA_CONFIRMED_DGII_OUTCOMES_ENABLED !== "true") {

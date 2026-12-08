@@ -11,7 +11,7 @@ import { randomUUID } from 'node:crypto';
 import { isAdminLike, requireTenant, type TenantUser } from '../auth/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { CatalogRealtimeRelayService } from '../products/catalog-realtime-relay.service';
-import { buildEntitlements } from './plans/license-entitlements.service';
+import { buildEntitlements, LicenseEntitlementsService } from './plans/license-entitlements.service';
 import { LicenseRenewalService } from './renewal/license-renewal.service';
 import { createLicenseKey } from './license-key';
 import {
@@ -47,6 +47,9 @@ type QuotaResource = 'users' | 'products';
 
 @Injectable()
 export class LicenseService {
+  async getMyEntitlements(user: TenantUser) {
+    return new LicenseEntitlementsService(this.prisma).getEntitlements(requireTenant(user));
+  }
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -711,6 +714,8 @@ export class LicenseService {
       ? await tx.licensePlan.findUnique({ where: { code: company.planCode } })
       : null;
     const entitlements = buildEntitlements(company, plan, override);
+    if (entitlements.source === 'invalid') throw new ForbiddenException({
+      code: 'PLAN_CONFIGURATION_INVALID', message: 'No se pudo validar el plan de esta empresa. Contacta a soporte.' });
     return entitlements;
   }
 

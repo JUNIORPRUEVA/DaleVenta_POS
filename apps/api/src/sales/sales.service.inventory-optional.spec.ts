@@ -140,6 +140,8 @@ function buildCreateHarness(options: {
     },
     $transaction: jest.fn((callback) =>
       callback({
+        company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
+        licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
           ecfElectronicDocument: { findFirst: jest.fn().mockResolvedValue(null) },
         terminal: {
           findFirst: jest.fn().mockResolvedValue({

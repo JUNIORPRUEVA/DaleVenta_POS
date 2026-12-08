@@ -8,6 +8,7 @@ import { Client } from "pg";
 import request from "supertest";
 import { AppModule } from "../app.module";
 import { PrismaService } from "../prisma/prisma.service";
+import { seedFiscalHttpPlans, assignFiscalHttpPlan } from "../testing/fiscal-http-plans";
 
 /**
  * E2E VERTICAL de e-CF: HTTP real → guardas de auth → servicio → PostgreSQL.
@@ -98,6 +99,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
     app = moduleRef.createNestApplication();
     await app.init();
     prisma = app.get(PrismaService);
+    await seedFiscalHttpPlans(prisma);
 
     unitId = `UNIT_${randomUUID().slice(0, 8)}`;
     await prisma.unitOfMeasure.create({
@@ -123,7 +125,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
   }, 120000);
 
   /** Empresa + administrador reales, creados por HTTP. */
-  async function registerTenant(suffix: string) {
+  async function registerTenant(suffix: string, fiscalPlan = true) {
     const email = `ecf-e2e-${Date.now()}-${suffix}@example.test`;
     const res = await http()
       .post("/auth/register-business")
@@ -141,6 +143,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
         country: "DO",
       })
       .expect(201);
+    if (fiscalPlan) await assignFiscalHttpPlan(prisma, res.body.activeCompany.id);
     return {
       email,
       token: res.body.accessToken as string,
@@ -305,6 +308,20 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
   // ---------------------------------------------------------------------------
   // E31 — preparación desde una venta real
   // ---------------------------------------------------------------------------
+  it("registro Básico no habilita e-CF hasta contar con un plan autorizado", async () => {
+    const tenant = await registerTenant("basic-boundary", false);
+    const rights = await http().get("/license/entitlements")
+      .set("Authorization", `Bearer ${tenant.token}`).expect(200);
+    expect(rights.body).toMatchObject({ planCode: "basico", source: "plan", features: { ecf: false, taxes: false } });
+    const before = await prisma.ecfCompanyConfiguration.findUnique({ where: { companyId: tenant.companyId } });
+    const denied = await http().patch("/ecf/config")
+      .set("Authorization", `Bearer ${tenant.token}`).send({ enabled: true }).expect(403);
+    expect(denied.body).toMatchObject({ code: "PLAN_FEATURE_NOT_INCLUDED", feature: "ecf" });
+    expect(await prisma.ecfCompanyConfiguration.findUnique({ where: { companyId: tenant.companyId } })).toEqual(before);
+    await assignFiscalHttpPlan(prisma, tenant.companyId);
+    await enableEcf(tenant.token);
+  });
+
   it("E31: login real, prepara por HTTP, aparece en la bandeja y no se duplica", async () => {
     const tenant = await registerTenant("e31");
     const token = await login(tenant.email);

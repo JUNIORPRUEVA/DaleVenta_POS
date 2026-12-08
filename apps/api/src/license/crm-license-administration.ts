@@ -66,11 +66,12 @@ export async function applyAdministration(
     if (!plan?.active) throw new NotFoundException('plan_not_available');
     const override = await tx.licenseCompanyOverride.findUnique({ where: { companyId: company.id } });
     const effective = buildEntitlements(company, plan, override, now);
+    const fiscal = await tx.ecfCompanyConfiguration.findUnique({ where: { companyId: company.id }, select: { enabled: true } });
     const warehouses = await tx.warehouse.count({ where: { companyId: company.id, isActive: true } });
     if (effective.maxUsers < usage.users || effective.maxProducts < usage.products || effective.maxWarehouses < warehouses) {
       throw new ConflictException('limit_below_current_usage');
     }
-    if (company.ncfEnabled && !effective.features.ecf || company.taxEnabled && !effective.features.taxes ||
+    if ((company.ncfEnabled || fiscal?.enabled) && !effective.features.ecf || company.taxEnabled && !effective.features.taxes ||
       company.wholesalePriceListsEnabled && !effective.features.wholesale ||
       company.measurementUnitsEnabled && !effective.features.uom || company.multiWarehouseEnabled && !effective.multiWarehouse) {
       throw new ConflictException('plan_removes_active_module');

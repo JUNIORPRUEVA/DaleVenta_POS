@@ -106,6 +106,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
 
   it("recovers a stale defaultTaxId during settings replay without crossing tenants", async () => {
     const tx = {
+      licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
       tax: {
         findFirst: jest
           .fn()
@@ -130,6 +131,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
         }),
       },
       company: {
+        findUnique: jest.fn().mockResolvedValue({ id: companyA, planCode: null }),
         update: jest.fn().mockResolvedValue({
           id: companyA,
           taxEnabled: true,
@@ -190,6 +192,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
 
   it("uses a valid existing defaultTaxId without creating a replay tax", async () => {
     const tx = {
+      licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
       tax: {
         findFirst: jest.fn().mockResolvedValue({
           id: "tax-existing",
@@ -211,6 +214,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
         }),
       },
       company: {
+        findUnique: jest.fn().mockResolvedValue({ id: companyA, planCode: null }),
         update: jest.fn().mockResolvedValue({
           id: companyA,
           taxEnabled: true,
@@ -264,6 +268,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
       isDefault: true,
     };
     const tx = {
+      licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
       tax: {
         findFirst: jest
           .fn()
@@ -276,6 +281,7 @@ describe("TaxService tenant isolation (multiempresa)", () => {
         update: jest.fn().mockResolvedValue(recoveredTax),
       },
       company: {
+        findUnique: jest.fn().mockResolvedValue({ id: companyA, planCode: null }),
         update: jest.fn().mockResolvedValue({
           id: companyA,
           taxEnabled: true,
