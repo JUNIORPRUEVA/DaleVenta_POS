@@ -1,3 +1,4 @@
+
 import 'package:daleventa_pos/core/models/product_model.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
 import 'package:daleventa_pos/modules/cotizaciones/cotizaciones_screen.dart';
@@ -78,6 +79,7 @@ void main() {
       'venta rápida ocupa el alto y permite acceder a campos y acciones en $size',
       (tester) async {
         double? amount;
+        String? savedType;
         await showPane(
           tester,
           DesktopManualItemPanel(
@@ -86,6 +88,7 @@ void main() {
             parseAmount: double.tryParse,
             formatAmount: (value) => value.toString(),
             isAdmin: true,
+            electronicInvoicingEnabled: true,
             measurementUnitsEnabled: false,
             unitOptions: const [UnitOfMeasureModel.unit],
             onCancel: () {},
@@ -96,7 +99,11 @@ void main() {
                   required unit,
                   required unitPrice,
                   required externalCost,
-                }) => amount = qty * unitPrice,
+                  required manualItemType,
+                }) {
+                  amount = qty * unitPrice;
+                  savedType = manualItemType;
+                },
           ),
           size: size,
         );
@@ -105,6 +112,11 @@ void main() {
         expect(form.bottom, size.height - 46);
         expect(form.right, size.width - 400);
         final fields = find.byType(TextField);
+        expect(find.text('Producto'), findsOneWidget);
+        expect(find.text('Servicio'), findsOneWidget);
+        expect(find.byType(Switch), findsNothing);
+        await tester.tap(find.text('Servicio'));
+        await tester.pumpAndSettle();
         await tester.enterText(fields.at(0), 'Servicio de ejemplo');
         await tester.enterText(fields.at(1), '2');
         await tester.enterText(fields.at(2), '10');
@@ -114,8 +126,54 @@ void main() {
         await tester.tap(find.text('Agregar'));
         await tester.pumpAndSettle();
         expect(amount, 40);
+        expect(savedType, 'SERVICE');
         expect(tester.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('venta rápida sin clasificar no inventa Producto ni Servicio', (
+    tester,
+  ) async {
+    var submitted = false;
+    String? savedType = 'sin-llamar';
+    await showPane(
+      tester,
+      DesktopManualItemPanel(
+        item: null,
+        money: (value) => value.toStringAsFixed(2),
+        parseAmount: double.tryParse,
+        formatAmount: (value) => value.toString(),
+        isAdmin: true,
+        electronicInvoicingEnabled: true,
+        measurementUnitsEnabled: false,
+        unitOptions: const [UnitOfMeasureModel.unit],
+        onCancel: () {},
+        onSubmit:
+            ({
+              required name,
+              required qty,
+              required unit,
+              required unitPrice,
+              required externalCost,
+              required manualItemType,
+            }) {
+              submitted = true;
+              savedType = manualItemType;
+            },
+      ),
+    );
+    final fields = find.byType(TextField);
+    await tester.enterText(fields.at(0), 'Artículo sin clasificar');
+    await tester.enterText(fields.at(1), '1');
+    await tester.enterText(fields.at(2), '0');
+    await tester.ensureVisible(fields.at(3));
+    await tester.enterText(fields.at(3), '10');
+    await tester.ensureVisible(find.text('Agregar'));
+    await tester.tap(find.text('Agregar'));
+    await tester.pumpAndSettle();
+    expect(submitted, isTrue);
+    expect(savedType, isNull);
+    expect(tester.takeException(), isNull);
+  });
 }

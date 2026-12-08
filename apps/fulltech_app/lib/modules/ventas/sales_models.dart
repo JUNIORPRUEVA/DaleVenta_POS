@@ -539,6 +539,7 @@ class SaleModel {
 }
 
 class SaleDraftItem {
+  final String? manualItemType;
   final ProductModel? product;
   final String? productId;
   final String? productSource;
@@ -560,6 +561,7 @@ class SaleDraftItem {
   final bool? inventoryTrackedSnapshot;
 
   const SaleDraftItem({
+    this.manualItemType,
     this.product,
     this.productId,
     this.productSource,
@@ -601,6 +603,7 @@ class SaleDraftItem {
       );
 
   SaleDraftItem copyWith({
+    String? manualItemType,
     ProductModel? product,
     String? productId,
     String? productSource,
@@ -623,6 +626,7 @@ class SaleDraftItem {
     bool? inventoryTrackedSnapshot,
   }) {
     return SaleDraftItem(
+      manualItemType: manualItemType ?? this.manualItemType,
       product: product ?? this.product,
       productId: productId ?? this.productId,
       productSource: productSource ?? this.productSource,
@@ -662,6 +666,8 @@ class SaleDraftItem {
 
   Map<String, dynamic> toPayload() {
     return {
+      if (productId == null && manualItemType != null)
+        'manualItemType': manualItemType,
       if (productId != null) 'productId': productId,
       if (productSource != null) 'productSource': productSource,
       if (sourceProductId != null) 'sourceProductId': sourceProductId,
@@ -715,6 +721,7 @@ class SaleDraftItem {
         json['unitPrecisionSnapshot'] ?? json['unit_precision_snapshot'],
       ),
       taxTreatment: json['taxTreatment']?.toString(),
+      manualItemType: json['manualItemType'] as String?,
       taxRate: _nullableDouble(json['taxRate']),
       taxPriceMode: json['taxPriceMode']?.toString(),
       inventoryTrackedSnapshot: json.containsKey('inventoryTrackedSnapshot')

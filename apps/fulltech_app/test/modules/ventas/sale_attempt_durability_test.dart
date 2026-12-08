@@ -46,6 +46,41 @@ void main() {
     items: const [SaleDraftItem(productId: 'product-a', name: 'Fixture', imageUrl: null,
       isExternal: false, qty: 4, priceSoldUnit: 100, costUnitSnapshot: 40)]);
 
+  test('an unclassified manual line blocks E31 before reserving or calling the server', () async {
+    var posts = 0;
+    final dio = Dio()..httpClientAdapter = _Adapter((request) async {
+      posts++;
+      return ResponseBody.fromString('{}', 200,
+        headers: {Headers.contentTypeHeader: ['application/json']});
+    });
+    final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+      originCashSessionIdResolver: () async => 'turn-a',
+      durableSaleAttemptsForTesting: true);
+    await expectLater(
+      repo.createSale(
+        clientRequestId: 'unclassified-manual',
+        paymentMethod: 'cash',
+        paymentCashAmount: 118,
+        cashReceived: 118,
+        expectedTotalSold: 118,
+        fiscalVoucherType: 'E31',
+        sequenceDueDate: '2028-12-31',
+        fiscalCustomerTaxId: '101000001',
+        fiscalCustomerName: 'Fixture',
+        items: const [
+          SaleDraftItem(name: 'Manual sin clasificar', imageUrl: null,
+            isExternal: true, qty: 1, priceSoldUnit: 118, costUnitSnapshot: 0),
+        ],
+      ),
+      throwsA(isA<ApiException>().having((error) => error.message, 'message',
+        contains('Producto o Servicio'))),
+    );
+    expect(posts, 0);
+    expect(await store.listPendingActions(companyId: 'company-a', userId: 'user-a'),
+      isEmpty);
+    dio.close(force: true);
+  });
+
   test('explicit Normal retains ordinary offline sale behavior and never creates an electronic request', () async {
     final headers=await ClientTelemetryHeaders.instance.headers();
     final now=DateTime.now().toUtc();
@@ -134,13 +169,38 @@ void main() {
     });
   }
 
-  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict']) {
+  test('unclassified manual e-CF never posts or creates a recovery attempt', () async {
+    var posts = 0;
+    final dio = Dio()..httpClientAdapter = _Adapter((options) async {
+      if (options.path == '/sales') {
+        posts++;
+      }
+      return ResponseBody.fromString('[]', 200, headers: {Headers.contentTypeHeader: ['application/json']});
+    });
+    final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+      originCashSessionIdResolver: () async => 'turn-a', durableSaleAttemptsForTesting: true);
+    await expectLater(repo.createSale(clientRequestId: 'manual-missing',
+      fiscalVoucherType: 'E31', paymentMethod: 'cash', items: const [
+        SaleDraftItem(name: 'Manual', imageUrl: null, isExternal: true, qty: 1,
+          priceSoldUnit: 23300, costUnitSnapshot: 0),
+      ]), throwsA(isA<ApiException>().having((e) => e.toString(), 'message', contains('Producto o Servicio'))));
+    expect(posts, 0);
+    expect(await store.listPendingActions(companyId: 'company-a', userId: 'user-a'), isEmpty);
+    dio.close(force: true);
+  });
+
+  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'fiscal-classification']) {
     test('Windows release attempt durability: $mode', () async {
       var posts = 0;
       final dio = Dio();
       dio.httpClientAdapter = _Adapter((options) async {
         if (options.path != '/sales') return ResponseBody.fromString('[]', 200, headers: {Headers.contentTypeHeader: ['application/json']});
         posts++;
+        if (mode == 'fiscal-classification') {
+          return ResponseBody.fromString(jsonEncode({
+          'code': 'ECF_LINE_CLASSIFICATION_UNCONFIRMED', 'message': 'Clasificación pendiente',
+        }), 409, headers: {Headers.contentTypeHeader: ['application/json']});
+        }
         final attempts = await store.listPendingActions(companyId: 'company-a', userId: 'user-a');
         expect(attempts.single.type, 'sales.attempt', reason: 'Intent must be durable before POST');
         expect(attempts.single.idempotencyKey, 'request-a');

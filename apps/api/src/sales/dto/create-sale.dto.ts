@@ -14,6 +14,11 @@ import {
 } from "class-validator";
 
 export class CreateSaleItemDto {
+  /** Declaración del vendedor para partidas sin producto de catálogo. */
+  @IsOptional()
+  @IsIn(["PRODUCT", "SERVICE"])
+  manualItemType?: "PRODUCT" | "SERVICE";
+
   @IsOptional()
   @IsUUID()
   productId?: string;

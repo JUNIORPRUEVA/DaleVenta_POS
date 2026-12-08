@@ -164,6 +164,10 @@ EcfPosFiscalMode? ecfResolvePreselection({
   if (chosenByUser && current != null && available.contains(current)) {
     return current;
   }
+  if (chosenByUser && current != null && current != EcfPosFiscalMode.normal) {
+    // Losing availability must not turn an explicit electronic sale into Normal.
+    return null;
+  }
   return defaultEcfPosFiscalMode(
     available: available,
     clientTaxId: clientTaxId,

@@ -130,6 +130,7 @@ class VentasRepository {
             payload['globalDiscountAmount'],
           ),
           fiscalVoucherType: payload['fiscalVoucherType']?.toString(),
+          sequenceDueDate: payload['sequenceDueDate']?.toString(),
           fiscalCustomerTaxId: payload['fiscalCustomerTaxId']?.toString(),
           fiscalCustomerName: payload['fiscalCustomerName']?.toString(),
           clientRequestId: clientRequestId,
@@ -1162,6 +1163,11 @@ class VentasRepository {
     }
     // Validate before creating any durable attempt. The UI's initial check may
     // be obsolete by the time the payment dialog is confirmed.
+    if (const ['E31', 'E32'].contains(fiscalVoucherType?.trim().toUpperCase()) &&
+        items.any((item) => item.productId == null &&
+          !const ['PRODUCT', 'SERVICE'].contains(item.manualItemType))) {
+      throw ApiException('Selecciona Producto o Servicio en cada partida manual antes de cobrar con comprobante electrónico.');
+    }
     final originCashSessionId = await _saleCheckoutCashSessionId();
     final normalizedCustomerId = (customerId ?? '').trim();
     final normalizedSourceQuotationId = (sourceQuotationId ?? '').trim();
@@ -1365,8 +1371,12 @@ class VentasRepository {
         // 409 and 5xx can require reconciliation with an existing remote sale.
         if (remoteAttemptId != null &&
             (const [400, 401, 403, 404, 422].contains(e.response?.statusCode) ||
-                _isDefinitiveCashRejection(e))) {
+                _isDefinitiveCashRejection(e) || _isFiscalClassificationRejection(e))) {
           await _offlineStore.removePendingAction(remoteAttemptId);
+        }
+        if (_isFiscalClassificationRejection(e)) {
+          await _syncQueue.refreshStats();
+          throw ApiException('Selecciona Producto o Servicio en cada partida manual antes de cobrar con comprobante electrónico.');
         }
         throw ApiErrorMapper.fromDio(
           e,
@@ -1630,6 +1640,14 @@ class VentasRepository {
       'CASH_OPERATION_BEFORE_SHIFT',
       'CASH_OPERATION_AFTER_CLOSE',
     }.contains(code);
+  }
+
+  bool _isFiscalClassificationRejection(DioException error) {
+    // This specific preparation failure rolls back the entire sale transaction.
+    // Never release generic conflicts, transport failures or provider errors.
+    return const [400, 409].contains(error.response?.statusCode) &&
+        error.response?.data is Map &&
+        error.response!.data['code'] == 'ECF_LINE_CLASSIFICATION_UNCONFIRMED';
   }
 
   bool _shouldQueueNetworkFailure(DioException error) {

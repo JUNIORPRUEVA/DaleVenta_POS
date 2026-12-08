@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../core/models/product_model.dart';
 
 class CotizacionItem {
+  final String? manualItemType;
   final String productId;
   final String? productSource;
   final String? sourceProductId;
@@ -32,6 +33,7 @@ class CotizacionItem {
   final int unitPrecisionSnapshot;
 
   const CotizacionItem({
+    this.manualItemType,
     required this.productId,
     this.productSource,
     this.sourceProductId,
@@ -82,6 +84,7 @@ class CotizacionItem {
       subtotalCostSnapshot ?? ((tracedCostUnit ?? 0) * qty);
 
   CotizacionItem copyWith({
+    String? manualItemType,
     String? productId,
     String? productSource,
     String? sourceProductId,
@@ -111,6 +114,7 @@ class CotizacionItem {
     int? unitPrecisionSnapshot,
   }) {
     return CotizacionItem(
+      manualItemType: manualItemType ?? this.manualItemType,
       productId: productId ?? this.productId,
       productSource: productSource ?? this.productSource,
       sourceProductId: sourceProductId ?? this.sourceProductId,
@@ -143,6 +147,7 @@ class CotizacionItem {
   }
 
   Map<String, dynamic> toMap() => {
+    if (manualItemType != null) 'manualItemType': manualItemType,
     'productId': productId,
     'productSource': productSource,
     'sourceProductId': sourceProductId,
@@ -212,6 +217,7 @@ class CotizacionItem {
 
   factory CotizacionItem.fromMap(Map<String, dynamic> map) {
     return CotizacionItem(
+      manualItemType: map['manualItemType'] as String?,
       productId: (map['productId'] ?? '').toString(),
       productSource: map['productSource']?.toString(),
       sourceProductId: map['sourceProductId']?.toString(),
