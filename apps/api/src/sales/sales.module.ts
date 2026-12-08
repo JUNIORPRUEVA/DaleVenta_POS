@@ -13,10 +13,14 @@ import { PriceListsModule } from "../price-lists/price-lists.module";
 @Module({
   imports: [PriceListsModule],
   controllers: [
+    // La ruta literal `/sales/open-tickets` debe registrarse ANTES de
+    // `SalesController` (que declara `@Get(":id")` con ParseUUIDPipe); si no,
+    // Express la interpreta como una venta con id "open-tickets" y responde
+    // 400 en lugar de devolver los tickets.
+    OpenSalesTicketsController,
     SalesController,
     SalesAdminController,
     SalesPublicController,
-    OpenSalesTicketsController,
   ],
   providers: [
     SalesService,

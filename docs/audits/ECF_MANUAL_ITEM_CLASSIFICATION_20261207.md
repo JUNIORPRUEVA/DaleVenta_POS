@@ -8,8 +8,10 @@ Fecha: 2026-12-07 · Rama `agent/quote-pdf-discount-20261206` (worktree
 Corregir el incidente del cobro con comprobante electrónico cuando la venta
 lleva partidas manuales (fuera de catálogo):
 
-1. El vendedor clasifica cada partida manual como **Producto** o **Servicio**;
-   nunca se elige por él.
+1. El vendedor clasifica cada partida manual como **Producto** o **Servicio**.
+   El formulario arranca en **Producto** con un interruptor compacto para
+   cambiarla a Servicio; el cobro de partidas antiguas sin clasificar exige una
+   elección explícita.
 2. Si elige E31/E32 y quedan partidas sin clasificar, al cobrar se piden
    únicamente esas partidas.
 3. La clasificación viaja con el ticket y sobrevive a cerrar, recuperar y
@@ -56,10 +58,14 @@ No se modificó ni se volvió a cobrar la venta normal de RD$23,300 existente.
 
 ### App (`apps/fulltech_app`)
 
-- `_ManualFiscalTypeSwitch` (pantalla de facturación): dos opciones explícitas
-  (**Producto** / **Servicio**) con chips y **sin selección inicial**.
-- `DesktopManualItemPanel` y el diálogo móvil de partida manual: arrancan con
-  `manualItemType = null`; solo la elección del vendedor lo completa.
+- `_ManualFiscalTypeSwitch` (pantalla de facturación): recuadro compacto y
+  cuadrado con **Producto** por defecto y un interruptor pequeño para cambiar
+  a **Servicio**.
+- `DesktopManualItemPanel` y el diálogo móvil de partida manual: arrancan en
+  Producto; al editar un ticket se conserva la clasificación guardada.
+- El aviso de cobro para partidas antiguas sin clasificar sigue **sin
+  preselección**, con Confirmar deshabilitado hasta elegir: esa declaración no
+  se adivina.
 - `_confirmEcfModeForSale`: con E31/E32 pide solo las partidas manuales sin
   clasificar, numeradas (`1 de N`), con **Confirmar deshabilitado** hasta
   elegir. El precio y el total de la venta no se alteran.
@@ -94,8 +100,8 @@ No se modificó ni se volvió a cobrar la venta normal de RD$23,300 existente.
 
 Pruebas nuevas relevantes:
 
-- La partida manual guardada sin clasificación **no** inventa Producto ni
-  Servicio al enviarse desde la venta rápida.
+- La venta rápida arranca en Producto y envía `PRODUCT` sin tocar el switch;
+  al activarlo envía `SERVICE`.
 - `PRODUCT` y `SERVICE` sobreviven a `toMap`/`fromMap`, a `toPayload`/
   `fromPayload` y a la decisión de inventario (que queda en `false`).
 - Un ticket E31 explícito se mantiene si E31 está disponible y se **bloquea**

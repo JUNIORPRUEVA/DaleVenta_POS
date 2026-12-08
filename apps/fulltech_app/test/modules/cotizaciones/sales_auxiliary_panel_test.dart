@@ -112,11 +112,14 @@ void main() {
         expect(form.bottom, size.height - 46);
         expect(form.right, size.width - 400);
         final fields = find.byType(TextField);
+        // Arranca en Producto y el interruptor está apagado.
         expect(find.text('Producto'), findsOneWidget);
         expect(find.text('Servicio'), findsOneWidget);
-        expect(find.byType(Switch), findsNothing);
-        await tester.tap(find.text('Servicio'));
+        expect(find.byType(Switch), findsOneWidget);
+        expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+        await tester.tap(find.byType(Switch));
         await tester.pumpAndSettle();
+        expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
         await tester.enterText(fields.at(0), 'Servicio de ejemplo');
         await tester.enterText(fields.at(1), '2');
         await tester.enterText(fields.at(2), '10');
@@ -132,7 +135,7 @@ void main() {
     );
   }
 
-  testWidgets('venta rápida sin clasificar no inventa Producto ni Servicio', (
+  testWidgets('venta rápida arranca en Producto y lo envía sin tocar el switch', (
     tester,
   ) async {
     var submitted = false;
@@ -173,7 +176,7 @@ void main() {
     await tester.tap(find.text('Agregar'));
     await tester.pumpAndSettle();
     expect(submitted, isTrue);
-    expect(savedType, isNull);
+    expect(savedType, 'PRODUCT');
     expect(tester.takeException(), isNull);
   });
 }
