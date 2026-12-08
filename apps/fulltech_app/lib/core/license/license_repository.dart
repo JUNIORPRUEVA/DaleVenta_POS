@@ -12,6 +12,17 @@ final licenseRepositoryProvider = Provider<LicenseRepository>((ref) {
   return LicenseRepository(ref.watch(dioProvider));
 });
 
+// The company key separates cached responses after a tenant switch. The server
+// always derives the identity from authentication, never from this UI key.
+final effectiveLicenseFeaturesProvider = FutureProvider.autoDispose
+    .family<Map<String, bool>, String>((ref, companyId) async {
+      final cancel = CancelToken();
+      ref.onDispose(() => cancel.cancel('Company view disposed'));
+      return ref
+          .watch(licenseRepositoryProvider)
+          .getEffectiveFeatures(cancelToken: cancel);
+    });
+
 /// Licencia de la empresa.
 ///
 /// En desarrollo se puede **simular** una empresa con otro estado
@@ -32,6 +43,32 @@ class LicenseRepository {
 
   final Dio _dio;
   static const _timeout = Duration(seconds: 18);
+
+  Future<Map<String, bool>> getEffectiveFeatures({
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final response = await _dio
+          .get(
+            '/license/entitlements',
+            cancelToken: cancelToken,
+            options: Options(extra: const {'skipLoader': true}),
+          )
+          .timeout(_timeout);
+      final data = _map(response.data);
+      final features = data['features'] is Map
+          ? data['features'] as Map
+          : const {};
+      final legacy = data['source'] == 'none';
+      return {
+        for (final key in ['ecf', 'taxes', 'wholesale', 'uom'])
+          key: legacy || features[key] == true,
+        'multiWarehouse': legacy || data['multiWarehouse'] == true,
+      };
+    } on DioException catch (e) {
+      throw ApiException(_message(e.response?.data), e.response?.statusCode);
+    }
+  }
 
   Future<LicenseStatusModel> getLicense() async {
     try {
@@ -173,7 +210,8 @@ class RenewalOrderInfo {
 }
 
 class LicenseStatusModel {
-  const LicenseStatusModel({    required this.companyId,
+  const LicenseStatusModel({
+    required this.companyId,
     required this.companyName,
     required this.plan,
     required this.status,
@@ -221,12 +259,14 @@ class LicenseStatusModel {
   final String? notes;
   final int maxUsers;
   final int maxProducts;
+
   /// Cuantos almacenes permite el plan (1 / 3 / 5 / 10 segun catalogo).
   final int maxWarehouses;
   final int users;
   final int products;
   final int? daysRemaining;
   final LicenseAccountInfo? account;
+
   /// Codigo del plan del catalogo (`basico`, `negocio`, `pro`, `empresa`).
   final String? planCode;
 
@@ -263,7 +303,9 @@ class LicenseStatusModel {
   /// conserva `licenseActivatedAt`, así que no se confunde con la demo.
   bool get isTrialExpired {
     final current = access;
-    if (current != null && current.level.isNotEmpty) return current.isTrialExpired;
+    if (current != null && current.level.isNotEmpty) {
+      return current.isTrialExpired;
+    }
     final trialEnd = trialEndsAt;
     return status.toUpperCase() == 'EXPIRED' &&
         licenseActivatedAt == null &&

@@ -11,6 +11,7 @@ import request from "supertest";
 
 import { AppModule } from "../../../app.module";
 import { PrismaService } from "../../../prisma/prisma.service";
+import { seedFiscalHttpPlans, assignFiscalHttpPlan } from "../../../testing/fiscal-http-plans";
 import { resolvePrismaCliPath } from "../../../testing/prisma-cli";
 import {
   DosaCredentialService,
@@ -309,6 +310,7 @@ uat("Emisión DOSA sobre HTTP local real — cinco empresas", () => {
     });
 
     await bootApp();
+    await seedFiscalHttpPlans(prisma);
   }, 600000);
 
   afterAll(async () => {
@@ -353,6 +355,7 @@ uat("Emisión DOSA sobre HTTP local real — cinco empresas", () => {
         country: "DO",
       });
     if (res.status !== 201) throw new Error(`register-business ${suffix} -> ${res.status}`);
+    await assignFiscalHttpPlan(prisma, res.body.activeCompany.id);
     return {
       token: res.body.accessToken as string,
       userId: res.body.user.id as string,

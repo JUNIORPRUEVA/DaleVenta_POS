@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadRequestException,
   ForbiddenException,
@@ -63,6 +64,7 @@ export class PriceListsService {
   async create(user: TenantUser, dto: CreatePriceListDto) {
     this.requireAdminLike(user);
     const companyId = requireTenant(user);
+    await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'wholesale');
     const name = this.requiredName(dto.name);
     return this.prisma.priceList.create({
       data: {
@@ -249,6 +251,7 @@ export class PriceListsService {
       select: { wholesalePriceListsEnabled: true },
     });
     const moduleEnabled = company?.wholesalePriceListsEnabled === true;
+    if (moduleEnabled) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(input.companyId, 'wholesale');
     const hasWholesalePayload =
       Boolean(input.requestedPriceListId) ||
       input.requestedPriceListManualOverride === true ||

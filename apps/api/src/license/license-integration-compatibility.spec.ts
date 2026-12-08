@@ -40,13 +40,14 @@ describe('integracion IA y planes: compatibilidad de clientes', () => {
 
   it('no conserva concesiones caducadas ni enciende modulos por una concesion', async () => {
     const update = jest.fn().mockResolvedValue({ id: 'company-a' });
-    const tx = { licensePlan: { findUnique: async () => plan }, $queryRaw: jest.fn(), company: {
+    const tx = { ecfCompanyConfiguration: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      licensePlan: { findUnique: async () => plan }, $queryRaw: jest.fn(), company: {
       findUnique: async () => ({ licenseStatus: 'ACTIVE', licenseExpiresAt: null, licenseActivatedAt: null,
         ncfEnabled: true, taxEnabled: false, wholesalePriceListsEnabled: false, measurementUnitsEnabled: false }), update,
     }, licenseCompanyOverride: { findUnique: async () => ({ ...concession, expiresAt: new Date('2026-11-18') }) } };
     const service = new LicenseActivationService({ licensePlan: { findUnique: async () => plan } } as never);
     const result = await service.applyPlan({ companyId: 'company-a', planCode: 'basico', now, tx: tx as never });
-    expect(result.turnedOff).toEqual(['ncfEnabled']);
+    expect(result.turnedOff).toEqual(['ecfEnabled', 'ncfEnabled']);
     expect(update.mock.calls[0][0].data).toMatchObject({ ncfEnabled: false, taxEnabled: false });
   });
 
@@ -60,7 +61,8 @@ describe('integracion IA y planes: compatibilidad de clientes', () => {
     const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: 'company-a' }]),
       company: { findUnique: async () => company }, licenseCompanyOverride: { findUnique: async () => null },
       warehouse: { count, create } };
-    const prisma = { company: { findUnique: async () => ({ multiWarehouseEnabled: true }) },
+    const prisma = { licenseCompanyOverride: db.licenseCompanyOverride,
+      company: { findUnique: async () => ({ ...company, multiWarehouseEnabled: true }) },
       $transaction: async (run: (db: typeof tx) => unknown) => run(tx) };
     const warehouses = new WarehousesService(prisma as never, {} as never, entitlements);
     await expect(warehouses.create({ id: 'user-a', companyId: 'company-a', role: 'ADMIN' } as never,

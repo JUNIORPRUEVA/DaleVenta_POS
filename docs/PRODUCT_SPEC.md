@@ -1,5 +1,11 @@
 # FullPOS Cloud Product Spec
 
+Windows updater refinement (2026-12-04 local candidate): automatic public update
+checks recover from transient failures without consuming the successful lifecycle
+throttle. Bounded GET retries and a fixed production-only HTTPS fallback never
+replace the API used for sales, sessions or fiscal operations. Existing verified
+packages, hash/signature policy and explicit installer handoff remain authoritative.
+
 Last audited: 2026-09-02.
 
 This document describes confirmed product behavior from repository evidence only. Business rules not directly evidenced here are marked for owner validation.
@@ -419,6 +425,12 @@ monitoring with confirmation. The CRM distinguishes disabled monitoring, equipme
 awaiting connection and reported incidents. Diagnosis, alert delivery and enrollment
 are independent server capabilities and must not be implied by a company flag.
 
+Owner refinement (2026-12-03): the customer Updates page contains only version
+and update controls. It does not expose Guardian branding, monitoring switches
+or a monitoring panel. Background monitoring retains its existing default-on
+policy and server authorization; platform administration stays in APPYRA CRM.
+Explicit administrative disable decisions are not reset by opening this screen.
+
 ### Admission and ordinary printing
 
 E31/E32 checkout must be authorized and locally preparable before confirming
@@ -431,3 +443,29 @@ and older ordinary sales without an electronic fiscal link print their existing
 taxes without requesting an e-CF projection. A linked historical electronic sale
 still requires its fiscal projection; missing fiscal data cannot silently turn
 it into an ordinary invoice.
+
+### Plan rights and administrative extras (2026-12-03, local candidate)
+
+Commercial rights are the assigned catalog plan plus valid company-specific CRM
+extras. Granting e-CF includes its necessary tax capability, without changing the
+plan price, license expiry, fiscal certification or numbering. Fiscal permissions,
+credentials and certification remain separate mandatory requirements.
+
+The owner confirmed that monthly production quota includes E31, E32 and E34.
+Accepted documents count in their RD calendar acceptance month; pending documents
+reserve capacity, including across month boundaries. TEST, duplicate requests and
+final rejected/local cancelled documents do not consume this capacity. Unknown
+outcomes retain their reservation. Existing historical document reads and recovery
+are preserved. A NULL quota is uncapped, including an e-CF extra on Básico.
+
+A missing assigned catalog code does not grant legacy access. The owner confirmed
+that existing companies without an assigned plan retain legacy access temporarily.
+New self-service registrations receive the actual Básico catalog plan and limits,
+retaining the seven-day trial. They cannot enter legacy access through a NULL plan.
+If the initial catalog plan is missing, registration fails atomically with a clear
+error. This does not change existing companies or create a paid subscription.
+
+CRM's device section shows each installation's last available authenticated
+client report, with date and reported version. It is not an online-presence or
+binary-attestation guarantee. Missing client versions remain unknown; backend
+versions are never presented as installed client versions.

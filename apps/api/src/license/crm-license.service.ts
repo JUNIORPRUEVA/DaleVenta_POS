@@ -166,10 +166,15 @@ export class CrmLicenseService {
           }
           if (Object.keys(additions).length) {
             const previous = before.commercial?.override;
-            if (previous?.expiresAt && previous.expiresAt <= new Date()) throw new ConflictException('override_expired');
+            const expired = previous?.expiresAt && previous.expiresAt <= new Date();
+            if (expired && !['allowEcf', 'allowTaxes', 'allowWholesale', 'allowUom', 'allowMultiWarehouse']
+              .some(key => (additions as Record<string, unknown>)[key] === true)) throw new ConflictException('override_expired');
+            const values = expired ? { extraUsers: 0, extraProducts: 0, extraWarehouses: 0,
+              allowEcf: false, allowTaxes: false, allowWholesale: false, allowUom: false,
+              allowMultiWarehouse: false, expiresAt: null, ...additions } : additions;
             await tx.licenseCompanyOverride.upsert({ where: { companyId },
-              create: { ...additions, companyId, grantedBy: command.actorId } as Prisma.LicenseCompanyOverrideUncheckedCreateInput,
-              update: { ...additions, grantedBy: command.actorId, grantedAt: new Date() },
+              create: { ...values, companyId, grantedBy: command.actorId } as Prisma.LicenseCompanyOverrideUncheckedCreateInput,
+              update: { ...values, grantedBy: command.actorId, grantedAt: new Date() },
             });
           }
         } else if (crmAdministrationActions.includes(command.action)) {

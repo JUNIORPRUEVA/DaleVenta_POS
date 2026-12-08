@@ -104,6 +104,8 @@ function buildCountingHarness(products: ReturnType<typeof product>[]) {
   });
 
   const tx = {
+    company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
+    licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
     terminal: {
       findFirst: jest.fn().mockResolvedValue({
         id: "terminal-1",

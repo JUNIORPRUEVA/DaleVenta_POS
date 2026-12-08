@@ -16,6 +16,7 @@ import 'update_restart_guard.dart';
 import 'update_signature_verifier.dart';
 import 'update_trust_policy.dart';
 import 'update_verifier.dart';
+import 'update_check_failure.dart';
 
 final appUpdateProvider =
     StateNotifierProvider<AppUpdateController, AppUpdateState>((ref) {
@@ -65,18 +66,104 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
   final AppUpdateTelemetry _telemetry = const AppUpdateTelemetry();
   static const Duration _minimumRecheckInterval = Duration(minutes: 1);
   static const Duration _initialCheckDelay = Duration(seconds: 3);
+  Timer? _initialCheckTimer;
+  Timer? _recoveryTimer;
+  bool _automaticRecovery = false;
+  bool _foreground = true;
+  bool _needsRecovery = false;
+  int _recoveryAttempts = 0;
+  DateTime? _lastRecoveryWake;
+  static const _recoveryDelays = [
+    Duration(seconds: 15),
+    Duration(minutes: 1),
+    Duration(minutes: 5),
+    Duration(minutes: 15),
+  ];
+
+  DateTime? get lastSuccessfulCheckAt => _lastCheckedAt;
+
+  void onForegroundChanged(bool foreground) {
+    _foreground = foreground;
+    if (!foreground) {
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
+    } else {
+      _scheduleRecovery();
+    }
+  }
+
+  void onServerReachable() {
+    if (!_needsRecovery || !_automaticRecovery || !_foreground || !mounted) {
+      return;
+    }
+    final last = _lastRecoveryWake;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastRecoveryWake = DateTime.now();
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _scheduleRecovery(delay: const Duration(seconds: 1));
+  }
+
+  void _scheduleRecovery({Duration? delay}) {
+    if (!_automaticRecovery ||
+        !_needsRecovery ||
+        !_foreground ||
+        !mounted ||
+        _recoveryTimer != null ||
+        _installerHandedOff) {
+      return;
+    }
+    _recoveryTimer = Timer(
+      delay ?? _recoveryDelays[_recoveryAttempts.clamp(0, 3)],
+      () async {
+        _recoveryTimer = null;
+        if (!mounted || !_foreground || !_needsRecovery) return;
+        _recoveryAttempts++;
+        try {
+          await checkNow();
+        } catch (error, stack) {
+          if (mounted) _reportUpdaterFailure(error, stack, 'CHECK_ERROR');
+        } finally {
+          _scheduleRecovery();
+        }
+      },
+    );
+  }
+
+  void _checkFailed(Object error) {
+    if (!mounted) return;
+    _needsRecovery = isRecoverableUpdateCheck(error);
+    if (_needsRecovery) {
+      _scheduleRecovery();
+    } else {
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _initialCheckTimer?.cancel();
+    _recoveryTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> scheduleInitialCheck() async {
     await _ensureLoaded();
-    unawaited(
-      Future<void>.delayed(_initialCheckDelay, () {
-        unawaited(checkNow());
-      }),
-    );
+    if (!mounted) return;
+    _automaticRecovery = true;
+    _initialCheckTimer?.cancel();
+    _initialCheckTimer = Timer(_initialCheckDelay, () {
+      if (mounted && _foreground) unawaited(checkNow());
+    });
   }
 
   Future<void> checkNow({bool force = false}) async {
     await _ensureLoaded();
+    if (!mounted) return;
 
     if (_checkFuture != null) {
       return _checkFuture!;
@@ -298,6 +385,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     future = _persistence
         .load()
         .then((persisted) async {
+          if (!mounted) return;
           state = state.copyWith(
             phase: AppUpdatePhase.checking,
             persisted: persisted,
@@ -398,6 +486,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     try {
       await _runCheckCore();
     } catch (error, stackTrace) {
+      if (!mounted) return;
       // Frontera exterior del actualizador.
       //
       // `readInstalledRelease()` y `_reconcileInstallerResult()` quedan FUERA
@@ -418,6 +507,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
       }
       _reportUpdaterFailure(error, stackTrace, 'CHECK_ERROR');
       await _preserveAfterCheckFailure();
+      _checkFailed(error);
     }
   }
 
@@ -432,6 +522,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     }
 
     final installedRelease = await _repository.readInstalledRelease();
+    if (!mounted) return;
     if (installedRelease == null) {
       await _setState(
         state.copyWith(
@@ -453,6 +544,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     if (await _reconcileInstallerResult(installedRelease)) {
       return;
     }
+    if (!mounted) return;
 
     state = state.copyWith(
       phase: AppUpdatePhase.checking,
@@ -462,7 +554,15 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
 
     try {
       final manifest = await _repository.checkForUpdate(installedRelease);
+      if (!mounted) return;
       _lastCheckedAt = DateTime.now();
+      if (_needsRecovery) {
+        TraceLog.log('AppUpdate', 'check recovered after transient failure');
+      }
+      _needsRecovery = false;
+      _recoveryAttempts = 0;
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
 
       if (!manifest.isNewerThan(installedRelease.currentBuild)) {
         final staleBuild = state.persisted.targetBuild;
@@ -550,6 +650,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
         }),
       );
     } catch (error, stackTrace) {
+      if (!mounted) return;
       TraceLog.log(
         'AppUpdate',
         'silent check failed',
@@ -558,11 +659,14 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
       );
       _reportUpdaterFailure(error, stackTrace, 'CHECK_ERROR');
       await _preserveAfterCheckFailure();
+      _checkFailed(error);
     }
   }
 
   Future<void> _preserveAfterCheckFailure() async {
+    if (!mounted) return;
     final prepared = await _verifyPreparedArtifact();
+    if (!mounted) return;
     final phase = prepared
         ? (state.persisted.phase == AppUpdatePhase.installFailed
               ? AppUpdatePhase.installFailed
