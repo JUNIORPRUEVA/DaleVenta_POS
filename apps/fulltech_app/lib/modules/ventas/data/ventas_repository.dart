@@ -30,6 +30,7 @@ import '../../../core/usage/client_telemetry_headers.dart';
 import '../../../features/warehouses/data/warehouse_repository.dart';
 import '../../cash/cash_repository.dart';
 import '../../clientes/cliente_model.dart';
+import '../domain/sale_outcome.dart';
 import '../sales_models.dart';
 
 final ventasRepositoryProvider = Provider<VentasRepository>((ref) {
@@ -1367,12 +1368,24 @@ class VentasRepository {
         throw EcfConnectionException(uncertain: true);
       }
       if (!_shouldQueueNetworkFailure(e)) {
-        // Only definitive validation/auth rejections release the attempt.
-        // 409 and 5xx can require reconciliation with an existing remote sale.
+        // Una sola regla decide si el intento se puede liberar. El clasificador
+        // se apoya en el código de negocio del backend, no en el estado HTTP:
+        // un 409 puede ser un rechazo definitivo (existencias insuficientes) o
+        // un conflicto de idempotencia donde la venta original sí se registró.
+        final outcome = classifySaleHttpFailure(
+          statusCode: e.response?.statusCode,
+          responseData: e.response?.data,
+        );
         if (remoteAttemptId != null &&
-            (const [400, 401, 403, 404, 422].contains(e.response?.statusCode) ||
-                _isDefinitiveCashRejection(e) || _isFiscalClassificationRejection(e))) {
-          await _offlineStore.removePendingAction(remoteAttemptId);
+            outcome == SaleOutcomeClass.definitivelyRejected) {
+          await _recordDefinitiveRejection(
+            attemptId: remoteAttemptId,
+            requestId: requestId,
+            statusCode: e.response?.statusCode,
+            responseData: e.response?.data,
+            companyId: remoteAttemptCompanyId,
+            userId: remoteAttemptUserId,
+          );
         }
         if (_isFiscalClassificationRejection(e)) {
           await _syncQueue.refreshStats();
@@ -1627,27 +1640,54 @@ class VentasRepository {
     return gate.activeSession!.shiftId;
   }
 
-  bool _isDefinitiveCashRejection(DioException error) {
-    if (error.response?.statusCode != 409 || error.response?.data is! Map) return false;
-    final data = error.response!.data as Map;
-    final code = data['code'];
-    // Only typed rejections issued BEFORE the backend sale transaction. A
-    // generic 409, idempotency conflict, timeout or 5xx remains uncertain.
-    return data['errorCode'] == code && const {
-      'CASH_SESSION_STALE',
-      'ORIGIN_SESSION_CLOSED',
-      'ORIGIN_SESSION_NOT_FOUND',
-      'CASH_OPERATION_BEFORE_SHIFT',
-      'CASH_OPERATION_AFTER_CLOSE',
-    }.contains(code);
+  bool _isFiscalClassificationRejection(DioException error) {
+    // Este rechazo ocurre ANTES de la transacción de la venta: no hay venta ni
+    // efectos pendientes. Se comprueba por código, no por estado HTTP, porque
+    // el backend lo emite como 400 y como 409 según el camino.
+    return saleFailureCode(error.response?.data) ==
+        'ECF_LINE_CLASSIFICATION_UNCONFIRMED';
   }
 
-  bool _isFiscalClassificationRejection(DioException error) {
-    // This specific preparation failure rolls back the entire sale transaction.
-    // Never release generic conflicts, transport failures or provider errors.
-    return const [400, 409].contains(error.response?.statusCode) &&
-        error.response?.data is Map &&
-        error.response!.data['code'] == 'ECF_LINE_CLASSIFICATION_UNCONFIRMED';
+  /// Guarda la evidencia del rechazo definitivo y retira el intento en una sola
+  /// operación. Si el registro de evidencia falla, el intento se retira igual:
+  /// el rechazo del servidor ya demostró que no hubo venta y la caja no puede
+  /// quedarse bloqueada por un problema de auditoría local.
+  Future<void> _recordDefinitiveRejection({
+    required String attemptId,
+    required String requestId,
+    required int? statusCode,
+    required Object? responseData,
+    String? companyId,
+    String? userId,
+  }) async {
+    final code = saleFailureCode(responseData) ?? 'HTTP_${statusCode ?? 0}';
+    try {
+      final checkedAt = DateTime.now().toUtc();
+      final resolved = await _offlineStore.resolveSaleAttemptAtomically(
+        pendingActionId: attemptId,
+        entry: SaleAttemptAuditEntry(
+          id: '$attemptId#${checkedAt.microsecondsSinceEpoch}#'
+              '${SaleAttemptDecision.autoDefinitivelyRejected.code}',
+          pendingActionId: attemptId,
+          clientRequestId: requestId,
+          decision: SaleAttemptDecision.autoDefinitivelyRejected,
+          checkedAt: checkedAt,
+          companyId: companyId,
+          userId: userId,
+          serverStatus: 'DEFINITIVELY_REJECTED',
+          guidance: code,
+        ),
+      );
+      if (resolved) return;
+    } catch (error, stackTrace) {
+      TraceLog.log(
+        'sales',
+        'rechazo.definitivo.sin.evidencia attempt=$attemptId code=$code',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
+    await _offlineStore.removePendingAction(attemptId);
   }
 
   bool _shouldQueueNetworkFailure(DioException error) {

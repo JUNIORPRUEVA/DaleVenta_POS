@@ -15,6 +15,7 @@ import '../debug/trace_log.dart';
 import '../errors/api_exception.dart';
 import '../errors/operation_error_message.dart';
 import '../errors/user_safe_error_text.dart';
+import '../../modules/ventas/domain/sale_outcome.dart';
 import 'offline_store.dart';
 import 'pending_sync_action.dart';
 
@@ -799,16 +800,15 @@ class SyncQueueService extends StateNotifier<SyncQueueState> {
     return false;
   }
 
+  /// En la COLA, un rechazo definitivo no se descarta solo: la venta ya se
+  /// registró localmente con el cliente delante, así que alguien tiene que
+  /// corregirla o anularla. El contrato `sale_outcome.dart` decide si el
+  /// servidor dejó efectos; esta lista decide qué rechazos de una venta YA
+  /// cobrada sin conexión exigen que una persona actúe. Un rechazo definitivo
+  /// en el cobro ONLINE nunca llega aquí: libera el intento y no abre incidencia.
   bool _requiresHumanAction(Object error) {
-    String? codeFrom(dynamic data) {
-      if (data is Map) {
-        return (data['code'] ?? data['errorCode'])?.toString().trim();
-      }
-      return null;
-    }
-
     final code = error is DioException
-        ? codeFrom(error.response?.data)
+        ? saleFailureCode(error.response?.data)
         : error is ApiException
         ? error.displayCode
         : null;

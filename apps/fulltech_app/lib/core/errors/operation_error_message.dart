@@ -28,7 +28,11 @@ String? customerOperationErrorMessage(Object? source, {int? statusCode}) {
     final quantities = requested != null && available != null
         ? ' Cantidad solicitada: $requested. Disponible: $available.'
         : '';
-    return 'Existencias insuficientes$name.$quantities Revisa la cantidad antes de cobrar.';
+    // «No se realizó el cobro» no es cortesía: el backend rechaza dentro de la
+    // transacción de la venta, así que ni la venta ni el movimiento de stock
+    // existen. Sin esta frase el cajero cree que el dinero pudo cobrarse.
+    return 'No se realizó el cobro: existencias insuficientes$name.$quantities '
+        'Revisa la cantidad antes de cobrar.';
   }
   if (text.contains('origin_session_closed')) {
     return 'El turno original está cerrado. Comprueba el registro; no repitas la operación.';
