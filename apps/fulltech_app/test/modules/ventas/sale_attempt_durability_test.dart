@@ -237,7 +237,7 @@ void main() {
       } else if (mode == 'stock-conflict') {
         await expectLater(charge(repo, 'request-a'), throwsA(isA<ApiException>()
           .having((e) => e.message, 'customer explanation', contains('Cantidad solicitada: 4. Disponible: 2.'))
-          .having((e) => e.message, 'nothing was charged', contains('No se realizó el cobro'))
+          .having((e) => e.message, 'nothing was charged', contains('No se completó la venta'))
           .having((e) => e.responseBody, 'original diagnostics', contains('INSUFFICIENT_WAREHOUSE_STOCK'))));
       } else {
         await expectLater(charge(repo, 'request-a'), throwsA(anything));

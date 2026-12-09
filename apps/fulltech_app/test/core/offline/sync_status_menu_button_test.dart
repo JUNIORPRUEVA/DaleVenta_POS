@@ -74,7 +74,7 @@ void main() {
     );
     expect(
       friendlySyncStatusMessage('INSUFFICIENT_WAREHOUSE_STOCK'),
-      contains('No se realizó el cobro'),
+      contains('No se completó la venta'),
     );
     expect(
       friendlySyncStatusMessage('LEGACY_MISSING_SESSION'),
