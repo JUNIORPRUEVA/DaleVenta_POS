@@ -117,6 +117,7 @@ import '../../core/ai_assistant/presentation/ai_chat_context_resolver.dart';
 import '../../core/ai_assistant/presentation/widgets/global_ai_assistant_entry_point.dart';
 import '../../core/widgets/app_navigation.dart';
 import 'cotizacion_models.dart';
+import 'data/billing_ticket_sync.dart';
 import 'data/cotizaciones_repository.dart';
 import 'data/open_sales_tickets_repository.dart';
 import 'utils/cotizacion_pdf_service.dart';
@@ -139,59 +140,10 @@ Map<String, dynamic>? selectBillingDraftSnapshotForRestore({
 }) {
   if (remote == null) return local;
   if (local == null) return remote;
-
-  final remoteScore = _billingDraftSnapshotScore(remote);
-  final localScore = _billingDraftSnapshotScore(local);
-  if (localScore > remoteScore) return local;
-  if (remoteScore > localScore) return remote;
-
-  final localUpdatedAt = _billingDraftUpdatedAt(local);
-  final remoteUpdatedAt = _billingDraftUpdatedAt(remote);
-  if (localUpdatedAt != null && remoteUpdatedAt != null) {
-    return localUpdatedAt.isAfter(remoteUpdatedAt) ? local : remote;
-  }
-  if (localUpdatedAt != null && remoteUpdatedAt == null && localScore > 0) {
-    return local;
-  }
-  return remote;
-}
-
-int _billingDraftSnapshotScore(Map<String, dynamic> snapshot) {
-  final rawTickets = snapshot['tickets'];
-  if (rawTickets is! List || rawTickets.isEmpty) return 0;
-  var score = rawTickets.length;
-  for (final rawTicket in rawTickets.whereType<Map>()) {
-    final items = rawTicket['items'];
-    if (items is List && items.isNotEmpty) score += items.length * 4;
-    final clientId = (rawTicket['selectedClientId'] ?? '').toString().trim();
-    final clientName = (rawTicket['selectedClientName'] ?? '')
-        .toString()
-        .trim();
-    if (clientId.isNotEmpty ||
-        (clientName.isNotEmpty && clientName != 'Sin cliente')) {
-      score += 3;
-    }
-    if ((rawTicket['selectedClientPhone'] ?? '').toString().trim().isNotEmpty) {
-      score += 1;
-    }
-    if ((rawTicket['note'] ?? '').toString().trim().isNotEmpty) score += 1;
-    if ((rawTicket['fiscalVoucherType'] ?? '').toString().trim().isNotEmpty) {
-      score += 1;
-    }
-    if (((rawTicket['globalDiscountAmount'] as num?)?.toDouble() ?? 0) != 0) {
-      score += 1;
-    }
-    final categories = rawTicket['selectedCategories'];
-    if (categories is List && categories.isNotEmpty) score += 1;
-    if ((rawTicket['searchQuery'] ?? '').toString().trim().isNotEmpty) {
-      score += 1;
-    }
-  }
-  return score;
-}
-
-DateTime? _billingDraftUpdatedAt(Map<String, dynamic> snapshot) {
-  return DateTime.tryParse((snapshot['updatedAt'] ?? '').toString());
+  // Fusión POR TICKET: cada equipo conserva lo que el otro no conoce y gana la
+  // versión más reciente. Antes se elegía una lista completa, así que el equipo
+  // con menos tickets borraba los de los demás dispositivos.
+  return mergeBillingDraftSnapshots(remote: remote, local: local);
 }
 
 class _QuoteTaxSummary {
@@ -599,6 +551,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   DateTime? _editingCreatedAt;
 
   List<_DesktopTicketDraft> _desktopTickets = [];
+  /// Tickets eliminados en este equipo, para que el borrado llegue a los demás
+  /// y no los resucite la fusión. Se podan a los 30 días.
+  final Map<String, DateTime> _ticketTombstones = <String, DateTime>{};
+  bool _ticketRefreshInFlight = false;
   String? _activeDesktopTicketId;
   String? _lastPublishedDesktopFooterSignature;
   bool _desktopShellFooterPublishScheduled = false;
@@ -915,6 +871,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     setState(() {
       _pinnedProductIds = <String>{};
       _desktopTickets = [initialDraft];
+      _ticketTombstones.clear();
       _activeDesktopTicketId = initialDraft.id;
       _resetEditorState();
     });
@@ -1240,6 +1197,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     _liveSyncTimer = Timer.periodic(_liveSyncInterval, (_) {
       if (!mounted) return;
       _loadProducts(silent: true);
+      unawaited(_refreshOpenTicketsFromServer());
     });
   }
 
@@ -1277,6 +1235,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       ref.invalidate(companySettingsProvider);
       ref.invalidate(productTaxUiConfigProvider);
       _loadProducts(silent: true);
+      unawaited(_refreshOpenTicketsFromServer());
     });
   }
 
@@ -1315,6 +1274,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         ref.invalidate(companySettingsProvider);
         ref.invalidate(productTaxUiConfigProvider);
         _loadProducts(silent: true);
+        unawaited(_refreshOpenTicketsFromServer());
       });
       return;
     }
@@ -1675,12 +1635,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     final normalizedCompanyId = companyId.trim();
     if (normalizedCompanyId.isEmpty) return;
     try {
+      final ticketRows = <Map<String, dynamic>>[
+        for (final ticket in tickets) ticket.toMap(),
+        ..._tombstoneTicketRows(),
+      ];
       final map = <String, dynamic>{
-        'v': 2,
+        'v': 3,
         'companyId': normalizedCompanyId,
         'activeId': activeId,
         'updatedAt': DateTime.now().toUtc().toIso8601String(),
-        'tickets': tickets.map((t) => t.toMap()).toList(),
+        'tickets': ticketRows,
       };
       await _editorDraftCache.writeMap(
         _editorDraftCacheKeyForCompany(
@@ -1697,16 +1661,186 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
           )) {
         return;
       }
-      await _openTicketsRepository.replace(
+      // Fusión en el servidor: agrega y actualiza, pero nunca borra los
+      // tickets que otro equipo tenga guardados.
+      final merged = await _openTicketsRepository.merge(
         activeId: activeId,
-        tickets: (map['tickets'] as List)
-            .whereType<Map>()
-            .map((row) => row.cast<String, dynamic>())
-            .toList(growable: false),
+        tickets: ticketRows,
       );
+      if (merged != null) {
+        _applyRemoteTicketState(merged, generation: generation);
+      }
     } catch (_) {
       // Best-effort.
     }
+  }
+
+  List<Map<String, dynamic>> _tombstoneTicketRows() {
+    final now = DateTime.now().toUtc();
+    _ticketTombstones.removeWhere(
+      (_, deletedAt) =>
+          now.difference(deletedAt.toUtc()) > billingTicketTombstoneRetention,
+    );
+    return [
+      for (final entry in _ticketTombstones.entries)
+        <String, dynamic>{
+          'id': entry.key,
+          'deletedAt': entry.value.toUtc().toIso8601String(),
+          'updatedAt': entry.value.toUtc().toIso8601String(),
+        },
+    ];
+  }
+
+  ({List<_DesktopTicketDraft> tickets, Map<String, DateTime> tombstones})
+  _parseTicketSnapshotRows(Map<String, dynamic> snapshot) {
+    final rawTickets = (snapshot['tickets'] as List?) ?? const [];
+    final active = <_DesktopTicketDraft>[];
+    final tombstones = <String, DateTime>{};
+    for (final row in rawTickets.whereType<Map>()) {
+      final map = row.cast<String, dynamic>();
+      if (billingTicketIsTombstone(map)) {
+        final id = billingTicketId(map);
+        final deletedAt = billingTicketTime(map['deletedAt']);
+        if (id != null && deletedAt != null) tombstones[id] = deletedAt;
+        continue;
+      }
+      final ticket = _DesktopTicketDraft.fromMap(map);
+      if (!_belongsToActiveCompany(ticket)) continue;
+      active.add(ticket);
+    }
+    active.sort(_compareDesktopTickets);
+    return (tickets: active, tombstones: tombstones);
+  }
+
+  /// Trae los tickets de otros equipos y los fusiona sin reemplazar la lista.
+  Future<void> _refreshOpenTicketsFromServer() async {
+    final companyId = _activeCompanyId();
+    if (companyId.isEmpty || _restoringEditorDraft || _ticketRefreshInFlight) {
+      return;
+    }
+    _ticketRefreshInFlight = true;
+    final generation = _lifecycleGeneration;
+    try {
+      final remote = await ref
+          .read(openSalesTicketsRepositoryProvider)
+          .fetch();
+      if (remote == null || !mounted) return;
+      final remoteCompanyId = (remote['companyId'] ?? '').toString().trim();
+      if (remoteCompanyId.isNotEmpty && remoteCompanyId != companyId) return;
+      if (!_isCurrentTenantGeneration(
+        companyId: companyId,
+        generation: generation,
+      )) {
+        return;
+      }
+      _applyRemoteTicketState(remote, generation: generation);
+    } catch (_) {
+      // Best-effort: un refresco fallido no puede romper el POS.
+    } finally {
+      _ticketRefreshInFlight = false;
+    }
+  }
+
+  /// Adopta un estado del servidor (o de la fusión) sin perder trabajo local.
+  ///
+  /// Solo reemplaza el editor si el ticket activo cambió de versión; si no, se
+  /// conserva tal cual lo que el usuario está escribiendo.
+  void _applyRemoteTicketState(
+    Map<String, dynamic> remote, {
+    int? generation,
+  }) {
+    if (!mounted) return;
+    final companyId = _activeCompanyId();
+    if (companyId.isEmpty) return;
+    if (generation != null &&
+        !_isCurrentTenantGeneration(
+          companyId: companyId,
+          generation: generation,
+        )) {
+      return;
+    }
+    // Una respuesta de otra empresa nunca se aplica a esta pantalla.
+    final remoteCompanyId = (remote['companyId'] ?? '').toString().trim();
+    if (remoteCompanyId.isNotEmpty && remoteCompanyId != companyId) return;
+    final localSnapshot = <String, dynamic>{
+      'activeId': _activeDesktopTicketId,
+      'tickets': <Map<String, dynamic>>[
+        for (final ticket in _desktopTickets) ticket.toMap(),
+        ..._tombstoneTicketRows(),
+      ],
+    };
+    final merged = mergeBillingDraftSnapshots(
+      remote: remote,
+      local: localSnapshot,
+      companyId: companyId,
+    );
+    final parsed = _parseTicketSnapshotRows(merged);
+    if (parsed.tickets.isEmpty) return;
+    final preferredActiveId = (merged['activeId'] ?? '').toString().trim();
+    final nextActiveId = parsed.tickets.any(
+      (ticket) => ticket.id == preferredActiveId,
+    )
+        ? preferredActiveId
+        : parsed.tickets.first.id;
+    final currentActiveId = _activeDesktopTicketId;
+    final currentActive = currentActiveId == null
+        ? null
+        : _findDesktopTicket(currentActiveId);
+    final nextActive = parsed.tickets.firstWhere(
+      (ticket) => ticket.id == nextActiveId,
+    );
+    final activeVersionChanged =
+        currentActive == null ||
+        currentActive.id != nextActive.id ||
+        jsonEncode(currentActive.toMap()) != jsonEncode(nextActive.toMap());
+    final ticketsChanged =
+        jsonEncode(_desktopTickets.map((ticket) => ticket.toMap()).toList()) !=
+        jsonEncode(parsed.tickets.map((ticket) => ticket.toMap()).toList());
+    final tombstonesChanged = !_sameTombstones(
+      _ticketTombstones,
+      parsed.tombstones,
+    );
+    if (!activeVersionChanged && !ticketsChanged && !tombstonesChanged) {
+      return;
+    }
+    setState(() {
+      _desktopTickets = parsed.tickets;
+      _ticketTombstones
+        ..clear()
+        ..addAll(parsed.tombstones);
+      _activeDesktopTicketId = nextActiveId;
+      if (activeVersionChanged) {
+        _replaceEditorStateFromDraft(nextActive);
+        _syncEditorItemsFiscalWithLoadedProducts();
+      }
+      _writeActiveDesktopDraft();
+    });
+    unawaited(_persistLocalDraftCacheOnly());
+  }
+
+  bool _sameTombstones(
+    Map<String, DateTime> left,
+    Map<String, DateTime> right,
+  ) {
+    if (left.length != right.length) return false;
+    for (final entry in left.entries) {
+      final other = right[entry.key];
+      if (other == null || other.toUtc() != entry.value.toUtc()) return false;
+    }
+    return true;
+  }
+
+  Future<void> _persistLocalDraftCacheOnly() async {
+    final companyId = _activeCompanyId();
+    if (companyId.isEmpty) return;
+    await _persistEditorDraftSnapshot(
+      companyId: companyId,
+      userId: _sessionUserId,
+      activeId: _activeDesktopTicketId,
+      tickets: ([..._desktopTickets]..sort(_compareDesktopTickets)),
+      allowRemoteReplace: false,
+      generation: _lifecycleGeneration,
+    );
   }
 
   Future<void> _restorePersistedEditorDraftIfAny() async {
@@ -1733,8 +1867,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
           userId: requestUserId,
         ),
       );
+      // Una respuesta de otra empresa nunca se mezcla con este borrador.
+      final remoteCompanyId = (remote?['companyId'] ?? '').toString().trim();
+      final usableRemote =
+          remote != null &&
+              (remoteCompanyId.isEmpty ||
+                  remoteCompanyId == requestCompanyId)
+          ? remote
+          : null;
       final cached = selectBillingDraftSnapshotForRestore(
-        remote: remote,
+        remote: usableRemote,
         local: local,
       );
       if (!_isCurrentTenantGeneration(
@@ -1745,17 +1887,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       }
       if (cached == null) return;
 
-      final rawTickets = (cached['tickets'] as List?) ?? const [];
-      final tickets =
-          rawTickets
-              .whereType<Map>()
-              .map(
-                (row) =>
-                    _DesktopTicketDraft.fromMap(row.cast<String, dynamic>()),
-              )
-              .where(_belongsToActiveCompany)
-              .toList()
-            ..sort(_compareDesktopTickets);
+      final parsed = _parseTicketSnapshotRows(cached);
+      final tickets = parsed.tickets;
 
       if (tickets.isEmpty) return;
 
@@ -1767,6 +1900,9 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
       setState(() {
         _desktopTickets = tickets;
+        _ticketTombstones
+          ..clear()
+          ..addAll(parsed.tombstones);
         _activeDesktopTicketId = activeId;
         _replaceEditorStateFromDraft(activeTicket);
         _syncEditorItemsFiscalWithLoadedProducts();
@@ -1793,21 +1929,15 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
             cached == null) {
           return;
         }
-        final rawTickets = (cached['tickets'] as List?) ?? const [];
-        final tickets =
-            rawTickets
-                .whereType<Map>()
-                .map(
-                  (row) =>
-                      _DesktopTicketDraft.fromMap(row.cast<String, dynamic>()),
-                )
-                .where(_belongsToActiveCompany)
-                .toList()
-              ..sort(_compareDesktopTickets);
+        final parsed = _parseTicketSnapshotRows(cached);
+        final tickets = parsed.tickets;
         if (tickets.isEmpty) return;
         final activeId = tickets.first.id;
         setState(() {
           _desktopTickets = tickets;
+          _ticketTombstones
+            ..clear()
+            ..addAll(parsed.tombstones);
           _activeDesktopTicketId = activeId;
           _replaceEditorStateFromDraft(tickets.first);
           _syncEditorItemsFiscalWithLoadedProducts();
@@ -2609,11 +2739,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     required String title,
     _DesktopTicketDraft? base,
     bool? includeItbis,
+    bool touchUpdatedAt = false,
   }) {
+    final created = base?.createdAt ?? DateTime.now();
     return _DesktopTicketDraft(
       id: id,
       title: title,
-      createdAt: base?.createdAt ?? DateTime.now(),
+      createdAt: created,
+      updatedAt: touchUpdatedAt
+          ? DateTime.now().toUtc()
+          : (base?.updatedAt ?? created),
       companyId:
           base?.companyId ??
           (_sessionCompanyId.isEmpty ? null : _sessionCompanyId),
@@ -2652,7 +2787,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     return null;
   }
 
-  void _writeActiveDesktopDraft({bool readTaxProvider = true}) {
+  void _writeActiveDesktopDraft({
+    bool readTaxProvider = true,
+    bool touchUpdatedAt = false,
+  }) {
     final activeId = _activeDesktopTicketId;
     if (activeId == null || _desktopTickets.isEmpty) return;
     final index = _desktopTickets.indexWhere((ticket) => ticket.id == activeId);
@@ -2663,6 +2801,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       title: current.title,
       base: current,
       includeItbis: readTaxProvider ? null : current.includeItbis,
+      touchUpdatedAt: touchUpdatedAt,
     );
   }
 
@@ -2825,7 +2964,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   void _commitEditorChange(VoidCallback changes) {
     setState(() {
       changes();
-      _writeActiveDesktopDraft();
+      _writeActiveDesktopDraft(touchUpdatedAt: true);
     });
     _schedulePersistEditorDraft();
     _persistCatalogUiState();
@@ -3042,7 +3181,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       final index = _desktopTickets.indexWhere((row) => row.id == id);
       if (index < 0) return;
       final current = _desktopTickets[index];
-      _desktopTickets[index] = current.copyWith(title: cleanTitle);
+      _desktopTickets[index] = current.copyWith(
+        title: cleanTitle,
+        updatedAt: DateTime.now().toUtc(),
+      );
       if (_activeDesktopTicketId == id) {
         _replaceEditorStateFromDraft(_desktopTickets[index]);
       }
@@ -3087,6 +3229,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       if (index < 0) return;
       final nextTickets = [..._desktopTickets]..removeAt(index);
       _desktopTickets = nextTickets;
+      _ticketTombstones[id] = DateTime.now().toUtc();
       _showMobileTicketDropdown = nextTickets.length > 1
           ? _showMobileTicketDropdown
           : false;
@@ -3123,6 +3266,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     final remainingTickets = _desktopTickets
         .where((ticket) => ticket.id != activeId)
         .toList(growable: false);
+    _ticketTombstones[activeId] = DateTime.now().toUtc();
 
     _DesktopTicketDraft next;
     if (nextActiveId == null) {
@@ -4501,8 +4645,9 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         : const [UnitOfMeasureModel.unit];
     if (!mounted) return;
     var selectedUnit = _quickSaleInitialUnit(editingItem);
-    // Sin valor por defecto: la clasificación la declara el vendedor.
-    String? manualItemType = editingItem?.manualItemType;
+    // En el formulario la partida arranca como Producto (el vendedor puede
+    // cambiarla a Servicio); el cobro de partidas antiguas no preselecciona.
+    String? manualItemType = editingItem?.manualItemType ?? 'PRODUCT';
     if (!unitOptions.any((unit) => unit.id == selectedUnit.id)) {
       selectedUnit = UnitOfMeasureModel.unit;
     }
@@ -7594,6 +7739,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                   const SizedBox(height: 12),
                   _ManualFiscalTypeSwitch(
                     value: selection,
+                    allowUnselected: true,
                     onChanged: (value) =>
                         setDialogState(() => selection = value),
                   ),
@@ -15183,60 +15329,119 @@ int _desktopCatalogProductRow(int index, int columns) {
   return 2 + ((index - firstRowsCapacity) ~/ columns);
 }
 
-/// Clasificación fiscal de una partida manual: bien (`PRODUCT`) o servicio
-/// (`SERVICE`).
+/// Clasificación fiscal de una partida manual.
 ///
-/// Empieza **sin selección** a propósito: el sistema no elige por el vendedor
-/// porque una clasificación equivocada se declara a la DGII. La clasificación
-/// fiscal no controla inventario; una partida manual puede venderse sin
-/// registrarla en existencias.
+/// En el formulario se muestra como un recuadro cuadrado pequeño: empieza en
+/// **Producto** y un interruptor compacto lo cambia a **Servicio**. En el cobro
+/// de partidas antiguas sin clasificar ([allowUnselected]) no hay valor por
+/// defecto: se ofrecen las dos opciones y el vendedor debe elegir, porque esa
+/// clasificación se declara a la DGII.
 class _ManualFiscalTypeSwitch extends StatelessWidget {
-  const _ManualFiscalTypeSwitch({required this.value, required this.onChanged});
+  const _ManualFiscalTypeSwitch({
+    required this.value,
+    required this.onChanged,
+    this.allowUnselected = false,
+  });
 
   final String? value;
   final ValueChanged<String> onChanged;
+  final bool allowUnselected;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          'Clasificación fiscal',
-          style: theme.textTheme.labelLarge?.copyWith(
-            fontWeight: FontWeight.w700,
-            color: const Color(0xFF334155),
-          ),
+    if (allowUnselected) return _buildExplicitChoice(context);
+    return _buildCompactSwitch(context);
+  }
+
+  Widget _buildExplicitChoice(BuildContext context) {
+    return SegmentedButton<String>(
+      showSelectedIcon: false,
+      emptySelectionAllowed: true,
+      style: SegmentedButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      ),
+      segments: const [
+        ButtonSegment(
+          value: 'PRODUCT',
+          label: Text('Producto'),
+          icon: Icon(Icons.inventory_2_outlined, size: 16),
         ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 8,
+        ButtonSegment(
+          value: 'SERVICE',
+          label: Text('Servicio'),
+          icon: Icon(Icons.handyman_outlined, size: 16),
+        ),
+      ],
+      selected: value == null ? const <String>{} : {value!},
+      onSelectionChanged: (selection) {
+        if (selection.isNotEmpty) onChanged(selection.first);
+      },
+    );
+  }
+
+  Widget _buildCompactSwitch(BuildContext context) {
+    final theme = Theme.of(context);
+    final isService = value == 'SERVICE';
+    final accent = isService
+        ? const Color(0xFFB45309)
+        : const Color(0xFF1957E6);
+    return Semantics(
+      label: 'Clasificación fiscal',
+      value: isService ? 'Servicio' : 'Producto',
+      child: Container(
+        decoration: BoxDecoration(
+          color: isService
+              ? const Color(0xFFFFFBEB)
+              : const Color(0xFFF8FAFC),
+          border: Border.all(
+            color: isService
+                ? const Color(0xFFF59E0B)
+                : const Color(0xFFCBD5E1),
+          ),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        padding: const EdgeInsets.fromLTRB(8, 1, 2, 1),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            ChoiceChip(
-              label: const Text('Producto'),
-              selected: value == 'PRODUCT',
-              onSelected: (_) => onChanged('PRODUCT'),
+            Icon(
+              isService
+                  ? Icons.handyman_outlined
+                  : Icons.inventory_2_outlined,
+              size: 15,
+              color: accent,
             ),
-            ChoiceChip(
-              label: const Text('Servicio'),
-              selected: value == 'SERVICE',
-              onSelected: (_) => onChanged('SERVICE'),
+            const SizedBox(width: 6),
+            Text(
+              isService ? 'Servicio' : 'Producto',
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
+            ),
+            if (!isService) ...[
+              const SizedBox(width: 6),
+              Text(
+                'Servicio',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: const Color(0xFF64748B),
+                ),
+              ),
+            ],
+            Transform.scale(
+              scale: 0.66,
+              child: Switch.adaptive(
+                value: isService,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onChanged: (service) =>
+                    onChanged(service ? 'SERVICE' : 'PRODUCT'),
+              ),
             ),
           ],
         ),
-        if (value == null)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              'Selecciona si es un bien o un servicio.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: const Color(0xFFB45309),
-              ),
-            ),
-          ),
-      ],
+      ),
     );
   }
 }
@@ -15296,7 +15501,7 @@ class _DesktopManualItemPanelState extends State<DesktopManualItemPanel> {
   void initState() {
     super.initState();
     final item = widget.item;
-    _manualItemType = item?.manualItemType;
+    _manualItemType = item?.manualItemType ?? 'PRODUCT';
     _selectedUnit = widget.measurementUnitsEnabled
         ? item?.unitSnapshot ?? UnitOfMeasureModel.unit
         : UnitOfMeasureModel.unit;
@@ -20092,6 +20297,7 @@ class _DesktopTicketDraft {
     required this.id,
     required this.title,
     required this.createdAt,
+    required this.updatedAt,
     required this.companyId,
     required this.createdByUserId,
     required this.createdByUserName,
@@ -20125,10 +20331,12 @@ class _DesktopTicketDraft {
     String? createdByUserId,
     String? createdByUserName,
   }) {
+    final created = createdAt ?? DateTime.now();
     return _DesktopTicketDraft(
       id: id,
       title: title,
-      createdAt: createdAt ?? DateTime.now(),
+      createdAt: created,
+      updatedAt: created,
       companyId: companyId,
       createdByUserId: createdByUserId,
       createdByUserName: createdByUserName,
@@ -20154,6 +20362,7 @@ class _DesktopTicketDraft {
   final String id;
   final String title;
   final DateTime createdAt;
+  final DateTime updatedAt;
   final String? companyId;
   final String? createdByUserId;
   final String? createdByUserName;
@@ -20182,6 +20391,7 @@ class _DesktopTicketDraft {
     String? id,
     String? title,
     DateTime? createdAt,
+    DateTime? updatedAt,
     String? companyId,
     String? createdByUserId,
     String? createdByUserName,
@@ -20210,6 +20420,7 @@ class _DesktopTicketDraft {
       id: id ?? this.id,
       title: title ?? this.title,
       createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       companyId: companyId ?? this.companyId,
       createdByUserId: createdByUserId ?? this.createdByUserId,
       createdByUserName: createdByUserName ?? this.createdByUserName,
@@ -20246,6 +20457,7 @@ class _DesktopTicketDraft {
     'id': id,
     'title': title,
     'createdAt': createdAt.toIso8601String(),
+    'updatedAt': updatedAt.toIso8601String(),
     'companyId': companyId,
     'createdByUserId': createdByUserId,
     'createdByUserName': createdByUserName,
@@ -20276,6 +20488,8 @@ class _DesktopTicketDraft {
 
   factory _DesktopTicketDraft.fromMap(Map<String, dynamic> map) {
     final rawItems = (map['items'] as List?) ?? const [];
+    final created = DateTime.tryParse((map['createdAt'] ?? '').toString()) ??
+        DateTime.now();
     final rawCategories = (map['selectedCategories'] as List?) ?? const [];
     final selectedCategories = rawCategories
         .map((item) => item.toString().trim())
@@ -20286,9 +20500,9 @@ class _DesktopTicketDraft {
     return _DesktopTicketDraft(
       id: (map['id'] ?? '').toString(),
       title: (map['title'] ?? '').toString(),
-      createdAt:
-          DateTime.tryParse((map['createdAt'] ?? '').toString()) ??
-          DateTime.now(),
+      createdAt: created,
+      updatedAt:
+          DateTime.tryParse((map['updatedAt'] ?? '').toString()) ?? created,
       companyId: map['companyId']?.toString(),
       createdByUserId: map['createdByUserId']?.toString(),
       createdByUserName: map['createdByUserName']?.toString(),
