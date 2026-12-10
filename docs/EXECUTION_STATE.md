@@ -22,8 +22,12 @@ Windows nativo pasó 2 pruebas y se inspeccionaron capturas; web compiló. La
 captura detectó además un contador duplicado (un intento sumado otra vez como
 cola): corregido, ocho regresiones UI PASS. Se repite Windows/análisis/web tras
 ese ajuste; no emitir GO productivo con controles aún pendientes.
-PR borrador #70; resultados finales en su descripción. No unir también #68:
-sus commits ya están incluidos en #70.
+El PR inicial #70 detectó contraseñas de fixtures locales en su historia.
+Se retiran los patrones de las pruebas (claves aleatorias) y se prepara rama
+limpia `integration/fullpos-recovery-clean-20261210` con el mismo árbol auditado,
+conservando la rama/historia original. No hacer force-push ni omitir GitGuardian.
+El PR vigente y sus controles son la referencia final. No unir también #68:
+sus funcionalidades ya están incluidas en esta integración.
 
 Detalle y límites: `docs/audits/FULLPOS_INTEGRATION_REVIEW_20261210.md`.
 Inventario: `docs/audits/FULLPOS_WORKTREE_INVENTORY_20261210.md`.

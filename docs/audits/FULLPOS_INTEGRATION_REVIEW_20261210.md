@@ -121,9 +121,9 @@ lógicos no equivalen a usar tres dispositivos físicos.
 | Repetición de seis archivos afectados y colindantes tras corregir el ticket vacío | 82 PASS, incluidos mayoreo, editor móvil, auditoría SQLite y restauración de tickets |
 | Pantalla de recuperación, tras corregir el contador duplicado | 8 PASS, incluidas anchuras 320/390/1280 |
 | Flutter→HTTP→Nest→PostgreSQL, sincronización automática real | 2 PASS |
-| Windows nativo con API local y perfil temporal | 2 PASS; capturas inspeccionadas. Se repite tras el último ajuste del contador |
-| `flutter build web --release --no-pub` contra API loopback | PASS; repetición final tras el contador en curso |
-| Análisis Flutter posterior | Un aviso de documentación del test nativo; corregido, pendiente repetición final |
+| Windows nativo con API local y perfil temporal | 2 PASS tras el contador; capturas inspeccionadas. Consulta real de conciliación comprobada y rechazo sin intento residual |
+| `flutter build web --release --no-pub` contra API loopback | PASS tras el contador, 71.2 s |
+| Análisis Flutter posterior | PASS sin incidencias tras corregir un aviso de documentación del test nativo |
 | Web: `npm test`, `npm run check`, `npm run build` | 27 PASS; Astro sin errores ni avisos; build PASS |
 | `node --test website/tests/desktop-updater-proxy.mjs` | 1 PASS, aceptación del proxy en Docker |
 | `node scripts/release/sync_api_docker_lock.mjs --check` | PASS, 756 paquetes |
@@ -136,9 +136,20 @@ el nombre UAT mientras CMake había generado el normal. Se repitió usando
 `FULLPOS_WINDOWS_CHANNEL=uat-mayoreo` y almacenamiento temporal separado: 2 PASS.
 No se cambió CMake ni la identidad productiva para ocultar el fallo.
 
-PR de integración: https://github.com/JUNIORPRUEVA/DaleVenta_POS/pull/70 (borrador).
+El PR inicial #70 contiene los commits históricos. GitGuardian detectó siete
+apariciones (tres incidentes) en scripts y fixtures locales de Copilot: contraseñas
+de pruebas presentes en commits anteriores, aunque las de los scripts ya se
+habían retirado del árbol final. No se omite el control. Las dos pruebas Flutter
+generan ahora una clave criptográficamente aleatoria por ejecución; los scripts
+exigen contraseña local por variable y sus guardas de entorno/base de datos.
+
+La publicación revisada se prepara en `integration/fullpos-recovery-clean-20261210`
+desde `production-main`, con el árbol completo de esta revisión en un commit
+nuevo. La rama original, los commits y sus fuentes se conservan: no se reescribe
+historia ni se hace force-push. Se comprueba igualdad de árboles antes de publicar.
+El PR inicial se sustituye para que el propietario no mezcle dos candidatos.
 Las actualizaciones de resultados y controles del HEAD final se publican en la
-descripción del PR; este documento conserva el checkpoint de validación local.
+descripción del PR vigente; este documento conserva el checkpoint local.
 
 La fusión de tickets no introduce bloqueo de edición ni una reserva distribuida
 de cobro del mismo ticket entre dos cajas. Evita perder tickets distintos y

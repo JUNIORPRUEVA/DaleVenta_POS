@@ -1,7 +1,10 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:daleventa_pos/core/auth/token_storage.dart';
+import 'package:daleventa_pos/core/auth/auth_repository.dart';
 import 'package:daleventa_pos/core/config/uat_identity.dart';
 import 'package:daleventa_pos/core/storage/windows_product_paths.dart';
 import 'package:daleventa_pos/core/errors/api_exception.dart';
@@ -13,6 +16,7 @@ import 'package:daleventa_pos/core/offline/sync_queue_service.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/features/offline/sale_attempt_recovery_screen.dart';
+import 'package:daleventa_pos/features/offline/reconciliation_obligations_panel.dart';
 import 'package:daleventa_pos/features/warehouses/data/warehouse_repository.dart';
 import 'package:daleventa_pos/modules/ventas/data/ventas_repository.dart';
 import 'package:daleventa_pos/modules/ventas/sales_models.dart';
@@ -103,7 +107,10 @@ void main() {
     final headers = await ClientTelemetryHeaders.instance.headers();
     dio = Dio(BaseOptions(baseUrl: 'http://${api.host}:${api.port}', headers: headers));
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final password = 'Win-$stamp-Aa1!';
+    final random = Random.secure();
+    final password = base64UrlEncode(
+      List<int>.generate(24, (_) => random.nextInt(256)),
+    ) + String.fromCharCodes([65, 97, 49, 33]);
     final login = (await dio.post('/auth/register-business', data: {
       'firstName': 'Windows',
       'lastName': 'Evidencia',
@@ -220,6 +227,13 @@ void main() {
     expect(message, isNotNull);
     expect(message, contains('No se completó la venta'));
     expect(message, contains('Existencias insuficientes'));
+    final afterRejection = await OfflineStore.instance.listPendingActions(
+      companyId: companyId,
+      userId: userId,
+      limit: null,
+    );
+    expect(afterRejection.where((action) => action.type == 'sales.attempt'),
+        isEmpty, reason: 'Un rechazo definitivo no debe dejar un cobro incierto');
 
     await tester.pumpWidget(
       MaterialApp(
@@ -276,6 +290,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [dioProvider.overrideWithValue(dio)],
         child: MaterialApp(
           theme: AppTheme.light,
           home: const SaleAttemptRecoveryScreen(),
@@ -283,11 +298,20 @@ void main() {
       ),
     );
     await until(tester, find.textContaining('requieren atención'));
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(SaleAttemptRecoveryScreen)),
+    );
+    final obligations = await tester.runAsync(
+      () => container.read(reconciliationObligationsProvider(companyId).future),
+    );
+    expect(obligations, isEmpty);
+    await pumpFrames(tester);
+    expect(find.text('Conciliación no disponible ahora'), findsNothing);
     expect(find.text('1 requieren atención'), findsOneWidget);
     expect(find.textContaining('por sincronizar'), findsWidgets);
     await shot(tester, '03-centro-recuperacion');
 
-    // Reinicio real de la aplicación: se cierra y reabre la base local.
+    // Cierre y reapertura real de SQLite; no es un reinicio del proceso Windows.
     await store.closeForTesting();
     final afterRestart = await store.listPendingActions(
       companyId: companyId,
@@ -302,6 +326,7 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
+        overrides: [dioProvider.overrideWithValue(dio)],
         child: MaterialApp(
           theme: AppTheme.light,
           home: const SaleAttemptRecoveryScreen(),

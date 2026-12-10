@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:daleventa_pos/core/auth/token_storage.dart';
@@ -48,7 +50,10 @@ void main() {
 
   Future<void> openTerminal() async {
     final stamp = DateTime.now().microsecondsSinceEpoch;
-    final password = 'Uat-$stamp-Aa1!';
+    final random = Random.secure();
+    final password = base64UrlEncode(
+      List<int>.generate(24, (_) => random.nextInt(256)),
+    ) + String.fromCharCodes([65, 97, 49, 33]);
     final login =
         (await transport.post(
               '/auth/register-business',
