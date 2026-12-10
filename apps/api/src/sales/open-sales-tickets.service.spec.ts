@@ -8,10 +8,12 @@ const USER = {
   email: "fixture@fullpos.test",
 };
 
-const buildService = (existingTickets: unknown[], activeTicketId: string | null) => {
+const buildService = (existingTickets: unknown[], activeTicketId: string | null, settledIds: string[] = []) => {
   const saved: Array<Record<string, unknown>> = [];
   const tx = {
     $queryRaw: jest.fn().mockResolvedValue([]),
+    sale: { findMany: jest.fn().mockResolvedValue(settledIds.map(posTicketId =>
+      ({ posTicketId, createdAt: new Date("2026-12-10T12:00:00Z") }))) },
     openSalesTicketState: {
       findUnique: jest.fn().mockResolvedValue(
         existingTickets.length
@@ -37,6 +39,23 @@ const buildService = (existingTickets: unknown[], activeTicketId: string | null)
 };
 
 describe("OpenSalesTicketsService.mergeState", () => {
+  it("does not trust a client flag claiming that an unpaid ticket was settled", async () => {
+    const { service } = buildService([], null);
+    const result = await service.mergeState(USER as never, { tickets: [
+      { id: "unpaid", items: [{ qty: 1 }], closedBySale: true },
+    ] });
+    expect(result.tickets[0].closedBySale).toBeUndefined();
+    expect(result.tickets[0].deletedAt).toBeUndefined();
+  });
+  it("uses the database settlement even when an old client sends a future edit", async () => {
+    const { service } = buildService([], null, ["paid"]);
+    const result = await service.mergeState(USER as never, { tickets: [
+      { id: "paid", updatedAt: "2099-01-01T00:00:00Z", items: [{ qty: 1 }] },
+    ] });
+    expect(result.tickets[0]).toMatchObject({ id: "paid", closedBySale: true,
+      deletedAt: "2026-12-10T12:00:00.000Z" });
+    expect(result.activeId).toBeNull();
+  });
   it("preserves server tickets when a legacy PUT sends an empty snapshot", async () => {
     const { service, saved } = buildService([
       { id: "server", items: [{ qty: 1 }], updatedAt: "2026-12-07T10:00:00Z" },

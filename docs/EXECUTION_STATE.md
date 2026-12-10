@@ -1,5 +1,47 @@
 # Execution State
 
+## Prioridad factura manual y recuperación — revisión adicional 2026-12-10
+
+Se reprodujeron dos defectos adicionales con evidencia: contrato fiscal
+rechazaba bases decimales válidas en factura manual de RD$23,000/23,300 con
+ITBIS incluido; la cola conservaba contador visible 1 tras retirar un rechazo.
+Correcciones locales mínimas: múltiplos exactos con Prisma.Decimal (sin cambiar
+esquemas/importes), códigos de rechazo local tipados y estadísticas compartidas
+recalculadas después de cierre duradero. Timeouts y despacho fiscal incierto se
+conservan para evitar duplicados. API build, 3290 pruebas generales, 38 PG y 46
+HTTP PASS. Flutter general: 3201 PASS / 12 omitidas / 2 fallos de comprobación
+estructural de la llamada anterior a eliminación; se actualizaron al ID
+capturado y se revalidaron los siete archivos afectados/adyacentes: 122 PASS.
+El diálogo de pago ya PASS, incluyendo respuesta remota en vuelo y aplicación
+posterior del cierre. Analyze PASS, Windows nativo recompilado 2 PASS,
+autosync HTTP 2 PASS y build web de validación PASS.
+No se presenta la ejecución general inicial como verde. El plan conserva los
+fallos intermedios y sus correcciones de fixture/entorno. No se publicó esta
+fase, no se modificó producción ni se emitió una factura real. Falta
+integración, CI del candidato final y rollout autorizado.
+
+## Checkpoint anterior: cobro único entre equipos — 2026-12-10
+
+Prueba HTTP/PG propia confirmó dos ventas (201/201) para un ticket con identidades
+de dispositivo distintas. El propietario autorizó el contrato, bloqueo financiero
+y migración aditiva SOLO local. Autorizó exigir actualizar clientes POS antiguos
+sin identidad de ticket, preservando consultas y reintentos confirmados.
+Plan: `docs/audits/SHARED_TICKET_CHECKOUT_PLAN_20261210.md`.
+Writer en `C:/t/fp-final-review-20261210`; candidato PR #71 en worktree limpio
+`C:/t/fp-final-clean-20261210`. No hay otros escritores. La nueva fase se valida
+antes de trasladarla al candidato; el PR sigue en borrador y NO-GO productivo.
+Sin migraciones compartidas, deploy ni cambios reales de empresas.
+
+Checkpoint de validación: API build PASS, 3287 pruebas generales PASS / 647
+omitidas; PostgreSQL 35 PASS; HTTP fiscal 46 PASS; probe HTTP simultáneo 409/201
+con una sola venta/stock y replay correcto; autosync 2 PASS; Windows nativo
+2 PASS y analyze PASS. La nueva prueba de pantalla de sincronización durante
+pago no alcanza su preparación (`active == null`) y su teardown deja SQLite
+ocupado. Tras tres ajustes se detuvo el bucle según §13. NO-GO; no se publicó
+esta fase ni se omitió la prueba. Evidencia y manifiesto completos en el plan
+enlazado. Los controles verdes de PR #71 corresponden al candidato anterior,
+no al bloqueo local nuevo. Falta resolver ese ensayo y la regresión final.
+
 ## Revisión e integración local de recuperación, fiscal y tickets — 2026-12-10
 
 Worktree propio `C:/t/fp-final-review-20261210`, rama

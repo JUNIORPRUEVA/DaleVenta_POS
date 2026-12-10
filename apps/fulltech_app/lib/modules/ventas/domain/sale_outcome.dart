@@ -32,6 +32,9 @@
 ///  - `ECF_SALE_NOT_READY`, `ECF_SEQUENCE_EXPIRY_MISMATCH` → antes del alta o
 ///    al inicio del `$transaction`, que se revierte.
 ///  - `ECF_NORMAL_SALES_DISABLED` → antes del `$transaction`.
+///  - `ECF_EMISSION_CONTRACT_BLOCKED` → preparación local dentro del
+///    `$transaction` de la venta; revierte numeración, venta y existencias.
+///    No se aplica a fallos de envío fiscal posteriores al commit.
 ///  - `CASH_SESSION_STALE`, `CASH_OPERATION_BEFORE_SHIFT`,
 ///    `CASH_OPERATION_AFTER_CLOSE` → `cash-operation-window.ts`, invocados por
 ///    `resolveOriginCashSessionForSale` ANTES del `$transaction`.
@@ -66,9 +69,12 @@ enum SaleOutcomeClass {
 /// Rechazos que el backend emite ANTES de escribir o dentro de una transacción
 /// que se revierte por completo. Ver la evidencia en la cabecera del archivo.
 const Set<String> definitiveSaleRejectionCodes = {
+  'POS_TICKET_ID_REQUIRED',
+  'POS_TICKET_ALREADY_SETTLED',
   'INSUFFICIENT_WAREHOUSE_STOCK',
   'ECF_LINE_CLASSIFICATION_UNCONFIRMED',
   'ECF_SALE_NOT_READY',
+  'ECF_EMISSION_CONTRACT_BLOCKED',
   'ECF_SEQUENCE_EXPIRY_MISMATCH',
   'ECF_NORMAL_SALES_DISABLED',
   'CASH_SESSION_STALE',

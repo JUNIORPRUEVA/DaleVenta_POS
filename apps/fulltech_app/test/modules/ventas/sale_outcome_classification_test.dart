@@ -39,6 +39,7 @@ void main() {
     test('habilitación fiscal y numeración: antes o al inicio de la transacción', () {
       for (final code in const [
         'ECF_SALE_NOT_READY',
+        'ECF_EMISSION_CONTRACT_BLOCKED',
         'ECF_SEQUENCE_EXPIRY_MISMATCH',
         'ECF_NORMAL_SALES_DISABLED',
       ]) {
@@ -122,8 +123,9 @@ void main() {
   group('sin evidencia suficiente: se conserva y se verifica', () {
     test('a transport failure overrides a purported definitive business code', () {
       for (final status in <int?>[null, 500, 502, 503, 408, 429]) {
-        expect(classify(status, {'code': 'INSUFFICIENT_WAREHOUSE_STOCK'}),
-            SaleOutcomeClass.uncertain);
+        for (final code in ['INSUFFICIENT_WAREHOUSE_STOCK', 'ECF_EMISSION_CONTRACT_BLOCKED']) {
+          expect(classify(status, {'code': code}), SaleOutcomeClass.uncertain);
+        }
       }
     });
 

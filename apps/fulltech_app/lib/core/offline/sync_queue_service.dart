@@ -813,6 +813,9 @@ class SyncQueueService extends StateNotifier<SyncQueueState> {
         ? error.displayCode
         : null;
     return code == 'ORIGIN_SESSION_CLOSED' ||
+        code == 'POS_TICKET_ALREADY_SETTLED' ||
+        code == 'POS_TICKET_ID_REQUIRED' ||
+        code == 'ECF_EMISSION_CONTRACT_BLOCKED' ||
         code == 'ORIGIN_SESSION_NOT_FOUND' ||
         code == 'LEGACY_MISSING_SESSION' ||
         code == 'INSUFFICIENT_WAREHOUSE_STOCK';

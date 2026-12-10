@@ -12,6 +12,15 @@ This document describes confirmed product behavior from repository evidence only
 
 ## Product Purpose
 
+Checkout/recovery correction (2026-12-10, local candidate): confirmed checkout
+rejections preserve an editable ticket without leaving a false unresolved
+charge; the scoped visible count is recomputed after durable resolution.
+Unknown outcomes remain protected for verification and cannot silently become
+ordinary sales. Manual electronic lines retain Product/Service classification.
+Exact decimal contract validation preserves valid tax-included amounts without
+changing the fiscal schema. This is not yet a published production behavior;
+see `docs/audits/SHARED_TICKET_CHECKOUT_PLAN_20261210.md`.
+
 Web access after registration (local correction, 2026-11-20): successful account
 creation opens the operational app through a one-use ticket. Updates cannot
 interrupt that preparation. Failed access preserves the created account and

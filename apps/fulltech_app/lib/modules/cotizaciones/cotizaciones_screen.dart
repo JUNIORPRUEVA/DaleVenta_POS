@@ -1715,7 +1715,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   /// Trae los tickets de otros equipos y los fusiona sin reemplazar la lista.
   Future<void> _refreshOpenTicketsFromServer() async {
     final companyId = _activeCompanyId();
-    if (companyId.isEmpty || _restoringEditorDraft || _ticketRefreshInFlight) {
+    if (companyId.isEmpty || _restoringEditorDraft || _ticketRefreshInFlight || _finalizingCheckout) {
       return;
     }
     _ticketRefreshInFlight = true;
@@ -1749,7 +1749,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     Map<String, dynamic> remote, {
     int? generation,
   }) {
-    if (!mounted) return;
+    if (!mounted || _finalizingCheckout) return;
     final companyId = _activeCompanyId();
     if (companyId.isEmpty) return;
     if (generation != null &&
@@ -3269,9 +3269,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   /// Si era el último ticket abierto, se crea un ticket nuevo vacío funcional
   /// (nuevo id, sin cliente/fiscal del ticket cobrado). Los tickets hermanos
   /// conservan exactamente sus productos/clientes/estado fiscal.
-  void _removeCompletedDesktopTicket() {
-    final activeId = _activeDesktopTicketId;
-    if (activeId == null || _desktopTickets.isEmpty) return;
+  void _removeCompletedDesktopTicket(String completedTicketId) {
+    final activeId = completedTicketId;
+    if (_desktopTickets.isEmpty) return;
+    if (!_desktopTickets.any((ticket) => ticket.id == activeId)) return;
 
     final orderedIds = _desktopTickets
         .map((ticket) => ticket.id)
@@ -3281,6 +3282,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         .where((ticket) => ticket.id != activeId)
         .toList(growable: false);
     _ticketTombstones[activeId] = DateTime.now().toUtc();
+    if (_activeDesktopTicketId != activeId) {
+      _desktopTickets = remainingTickets;
+      return; // Never clear a different editor selected during the request.
+    }
 
     _DesktopTicketDraft next;
     if (nextActiveId == null) {
@@ -7897,7 +7902,10 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
           icon: Icons.error_outline_rounded, accent: const Color(0xFFDC2626));
       }
     } finally {
-      if (mounted) setState(() => _finalizingCheckout = false);
+      if (mounted) {
+        setState(() => _finalizingCheckout = false);
+        unawaited(_refreshOpenTicketsFromServer());
+      }
     }
   }
 
@@ -7921,6 +7929,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     if (!mounted) return;
 
     if (!_validateCheckoutReady()) return;
+    final checkoutTicketId = _activeDesktopTicketId;
+    final checkoutCompanyId = _activeCompanyId();
     final result = await showDialog<_CheckoutResult>(
       context: context,
       barrierDismissible: false,
@@ -7943,6 +7953,12 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     );
     if (result == null) return;
     if (!mounted) return;
+    if (_activeDesktopTicketId != checkoutTicketId || _activeCompanyId() != checkoutCompanyId) {
+      _showSalesNotice(title: 'Revisa el ticket',
+        message: 'El ticket o la sesión cambió. Revisa la venta antes de cobrar.',
+        icon: Icons.info_outline, accent: const Color(0xFFF59E0B));
+      return;
+    }
 
     // El comprobante se confirma aquí, con la venta todavía sin crear: el
     // vencimiento de la secuencia electrónica se pide antes y,
@@ -7975,6 +7991,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   }
 
   Future<void> _finalizeCotizacion({_CheckoutResult? checkout}) async {
+    final checkoutTicketId = _activeDesktopTicketId ?? '';
+    final checkoutCompanyId = _activeCompanyId();
     final trace = PerfTrace.begin('sale');
     final fiscalMode = _ecfActive ? (checkout?.ecfMode ?? _ecfModeForCheckout()) : null;
     final sequenceDueDate = _ecfSequenceDueDate;
@@ -8002,6 +8020,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       trace?.step('build_payload');
 
       final createdSale = await _createSaleWithAuthorizationFallback(
+        checkoutTicketId: checkoutTicketId,
+        checkoutCompanyId: checkoutCompanyId,
         checkout: checkout,
         saleNote: saleNote,
         saleItems: saleItems,
@@ -8044,7 +8064,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       // de la lista de tickets abiertos (la venta finalizada permanece en
       // Ventas/historial/NCF). Ante cualquier fallo previo se retornó sin
       // tocar el ticket, para que el usuario pueda corregir/reintentar.
-      _commitEditorChange(_removeCompletedDesktopTicket);
+      _commitEditorChange(() => _removeCompletedDesktopTicket(checkoutTicketId));
       _schedulePersistEditorDraft(immediate: true);
       unawaited(_loadProducts(forceRemote: true, silent: true));
 
@@ -8184,12 +8204,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   }
 
   Future<SaleModel?> _createSaleWithAuthorizationFallback({
+    required String checkoutTicketId,
+    required String checkoutCompanyId,
     required _CheckoutResult? checkout,
     required String saleNote,
     required List<SaleDraftItem> saleItems,
   }) async {
     try {
       return await _createSaleForCheckout(
+        checkoutTicketId: checkoutTicketId,
+        checkoutCompanyId: checkoutCompanyId,
         checkout: checkout,
         saleNote: saleNote,
         saleItems: saleItems,
@@ -8205,6 +8229,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       );
       if (!mounted || !allowed) return null;
       return _createSaleForCheckout(
+        checkoutTicketId: checkoutTicketId,
+        checkoutCompanyId: checkoutCompanyId,
         checkout: checkout,
         saleNote: saleNote,
         saleItems: saleItems,
@@ -8213,10 +8239,19 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   }
 
   Future<SaleModel?> _createSaleForCheckout({
+    required String checkoutTicketId,
+    required String checkoutCompanyId,
     required _CheckoutResult? checkout,
     required String saleNote,
     required List<SaleDraftItem> saleItems,
   }) {
+    if (checkoutTicketId.isEmpty || checkoutCompanyId.isEmpty ||
+        _activeDesktopTicketId != checkoutTicketId || _activeCompanyId() != checkoutCompanyId) {
+      throw ApiException('El ticket o la sesión cambió. Revisa la venta antes de cobrar.');
+    }
+    if (const ['E31', 'E32'].contains(checkout?.ecfMode?.code) && !_ecfActive) {
+      throw ApiException('La configuración fiscal cambió. Revisa el comprobante antes de cobrar.');
+    }
     // Tipo fiscal EFECTIVO: con impuestos/comprobantes OFF queda vacío → la
     // venta se guarda como Normal y NO se reserva ni consume NCF en el backend.
     final mode = _ecfActive ? (checkout?.ecfMode ?? _ecfModeForCheckout()) : null;
@@ -8225,7 +8260,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     return ref
         .read(ventasRepositoryProvider)
         .createSale(
-          clientTicketId: _activeDesktopTicketId,
+          clientTicketId: checkoutTicketId,
           sourceQuotationId: (_editingId ?? '').trim().isEmpty
               ? null
               : _editingId,

@@ -6,6 +6,7 @@ import {
   mergeOpenTicketDocuments,
   resolveOpenTicketActiveId,
 } from "./open-sales-tickets.merge";
+import { lockOpenSalesTickets } from "./open-sales-ticket-lock";
 
 @Injectable()
 export class OpenSalesTicketsService {
@@ -17,10 +18,12 @@ export class OpenSalesTicketsService {
       where: { companyId },
     });
 
+    const tickets = await this.withSettledTicketsClosed(this.prisma, companyId,
+      Array.isArray(row?.tickets) ? row.tickets : []);
     return {
       companyId,
-      activeId: row?.activeTicketId ?? null,
-      tickets: Array.isArray(row?.tickets) ? row.tickets : [],
+      activeId: resolveOpenTicketActiveId(null, tickets, row?.activeTicketId ?? null),
+      tickets,
       updatedAt: row?.updatedAt?.toISOString() ?? null,
       updatedByUserId: row?.updatedByUserId ?? null,
     };
@@ -53,7 +56,7 @@ export class OpenSalesTicketsService {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         return await this.prisma.$transaction(async (tx) => {
-          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fullpos:open-tickets:${companyId}`})) IS NULL AS locked`;
+          await lockOpenSalesTickets(tx, companyId);
           await tx.$queryRaw`SELECT company_id FROM open_sales_ticket_states WHERE company_id = ${companyId}::uuid FOR UPDATE`;
           const current = await tx.openSalesTicketState.findUnique({
             where: { companyId },
@@ -68,7 +71,9 @@ export class OpenSalesTicketsService {
                 row.companyId.trim().length === 0 ||
                 row.companyId.trim() === companyId),
           );
-          const merged = mergeOpenTicketDocuments(existing, incoming);
+          const merged = await this.withSettledTicketsClosed(
+            tx, companyId, mergeOpenTicketDocuments(existing, incoming),
+          );
           const activeId = resolveOpenTicketActiveId(
             preferredActiveId,
             merged,
@@ -104,12 +109,57 @@ export class OpenSalesTicketsService {
     throw new Error("OPEN_TICKETS_MERGE_UNREACHABLE");
   }
 
+  /** Called in the same transaction as the sale, stock and fiscal preparation. */
+  async closeSettledTicketInTransaction(
+    tx: Prisma.TransactionClient, user: TenantUser, ticketId: string,
+  ) {
+    const companyId = requireTenant(user);
+    await lockOpenSalesTickets(tx, companyId);
+    const current = await tx.openSalesTicketState.findUnique({ where: { companyId } });
+    const existing = (Array.isArray(current?.tickets) ? current.tickets : [])
+      .filter(row => this.isRecord(row) && row.id !== ticketId &&
+        (typeof row.companyId !== "string" || !row.companyId.trim() || row.companyId === companyId));
+    const stamp = new Date().toISOString();
+    const merged = mergeOpenTicketDocuments(existing, [{
+      id: ticketId, companyId, createdAt: stamp, updatedAt: stamp, deletedAt: stamp, closedBySale: true,
+    }]);
+    const activeTicketId = resolveOpenTicketActiveId(null, merged, current?.activeTicketId ?? null);
+    await tx.openSalesTicketState.upsert({
+      where: { companyId },
+      create: { companyId, activeTicketId, tickets: merged as Prisma.InputJsonValue, updatedByUserId: user.id },
+      update: { activeTicketId, tickets: merged as Prisma.InputJsonValue, updatedByUserId: user.id },
+    });
+  }
+
+  private async withSettledTicketsClosed(
+    tx: Prisma.TransactionClient, companyId: string, rawTickets: readonly unknown[],
+  ) {
+    const tickets = rawTickets.filter((value): value is Record<string, unknown> =>
+      this.isRecord(value) && (typeof value.companyId !== "string" ||
+        !value.companyId.trim() || value.companyId.trim() === companyId));
+    const ids = tickets.map(row => this.optionalString(row.id)).filter((id): id is string => id !== null);
+    if (!ids.length) return tickets;
+    const settled = await tx.sale.findMany({
+      where: { companyId, posTicketId: { in: ids } }, select: { posTicketId: true, createdAt: true },
+    });
+    const closed = new Map(settled.map(row => [row.posTicketId, row.createdAt.toISOString()]));
+    return tickets.map(row => {
+      const stamp = closed.get(this.optionalString(row.id));
+      if (stamp) return { id: row.id, companyId, createdAt: row.createdAt ?? stamp,
+        updatedAt: stamp, deletedAt: stamp, closedBySale: true };
+      const unsettled = { ...row };
+      delete unsettled.closedBySale;
+      return unsettled;
+    });
+  }
+
   private sanitizeTicket(
     row: Record<string, unknown>,
     companyId: string,
     user: TenantUser,
   ) {
     const ticket = { ...row };
+    delete ticket.closedBySale;
     ticket["companyId"] = companyId;
     ticket["id"] = this.optionalString(ticket["id"]) || `${Date.now()}`;
     ticket["title"] = this.optionalString(ticket["title"]) || "Ticket";

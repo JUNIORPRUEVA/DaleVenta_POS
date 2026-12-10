@@ -113,6 +113,7 @@ class VentasRepository {
       SaleModel? sale;
       try {
         sale = await _createSaleRemote(
+          posTicketId: payload['posTicketId']?.toString(),
           customerId: payload['customerId']?.toString(),
           sourceQuotationId: payload['sourceQuotationId']?.toString(),
           priceListId: payload['priceListId']?.toString(),
@@ -1327,6 +1328,7 @@ class VentasRepository {
 
     try {
       final remoteSale = await _createSaleRemote(
+        posTicketId: clientTicketId,
         customerId: customerId,
         sourceQuotationId: sourceQuotationId,
         note: note,
@@ -1355,6 +1357,7 @@ class VentasRepository {
       );
       if (remoteSale != null && remoteAttemptId != null) {
         await _offlineStore.removePendingAction(remoteAttemptId);
+        await _syncQueue.refreshStats();
       }
       await _assertCurrentOwner();
       return remoteSale;
@@ -1523,6 +1526,7 @@ class VentasRepository {
   });
 
   Future<SaleModel?> _createSaleRemote({
+    String? posTicketId,
     String? customerId,
     String? sourceQuotationId,
     String? note,
@@ -1555,6 +1559,8 @@ class VentasRepository {
     final res = await _dio.post(
       ApiRoutes.sales,
       data: {
+        if ((posTicketId ?? '').trim().isNotEmpty)
+          'posTicketId': posTicketId!.trim(),
         if ((clientRequestId ?? '').trim().isNotEmpty)
           'clientRequestId': clientRequestId!.trim(),
         if ((originCashSessionId ?? '').trim().isNotEmpty)
@@ -1677,7 +1683,10 @@ class VentasRepository {
           guidance: code,
         ),
       );
-      if (resolved) return;
+      if (resolved) {
+        await _syncQueue.refreshStats();
+        return;
+      }
     } catch (error, stackTrace) {
       TraceLog.log(
         'sales',

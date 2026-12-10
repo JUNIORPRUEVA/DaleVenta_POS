@@ -169,7 +169,7 @@ void main() {
     repository.registerSyncHandlers();
     // 1) Venta normal: se completa en el servidor real y descuenta existencias.
     final ok = await repository.createSale(
-      clientRequestId: 'windows-ok-${DateTime.now().microsecondsSinceEpoch}',
+      clientTicketId: 'windows-ok-${DateTime.now().microsecondsSinceEpoch}',
       paymentMethod: 'cash',
       paymentCashAmount: 500,
       cashReceived: 500,
@@ -197,7 +197,7 @@ void main() {
     String? message;
     try {
       await repository.createSale(
-        clientRequestId: 'windows-stock-${DateTime.now().microsecondsSinceEpoch}',
+        clientTicketId: 'windows-stock-${DateTime.now().microsecondsSinceEpoch}',
         paymentMethod: 'cash',
         paymentCashAmount: 500,
         cashReceived: 500,

@@ -132,7 +132,7 @@ void main() {
     String requestId,
   ) async {
     final sale = await repository.createSale(
-      clientRequestId: requestId,
+      clientTicketId: requestId,
       paymentMethod: 'cash',
       paymentCashAmount: 500,
       cashReceived: 500,
@@ -294,7 +294,7 @@ void main() {
       expect(
         (await store.listSaleAttemptAudit(
           companyId: companyId,
-          clientRequestId: 'autosync-b2',
+          clientRequestId: remaining.idempotencyKey,
           limit: 10,
         )).map((e) => e.decision),
         isNot(contains(SaleAttemptDecision.autoDefinitivelyRejected)),

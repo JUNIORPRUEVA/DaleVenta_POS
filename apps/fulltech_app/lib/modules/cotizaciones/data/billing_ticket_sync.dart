@@ -142,7 +142,7 @@ List<BillingTicketRow> mergeBillingTicketRows({
       continue;
     }    if (billingTicketIsTombstone(row)) {
       final deletedAt = billingTicketTime(row['deletedAt']);
-      if (deletedAt != null &&
+      if (row['closedBySale'] != true && deletedAt != null &&
           reference.difference(deletedAt) > billingTicketTombstoneRetention) {
         continue;
       }
@@ -175,9 +175,16 @@ Map<String, dynamic> mergeBillingDraftSnapshots({
   DateTime? now,
   String? companyId,
 }) {
+  final serverRows = _rowsOf(remote, companyId).toList(growable: false);
+  final settledIds = serverRows.where((row) =>
+      row['closedBySale'] == true && billingTicketIsTombstone(row))
+      .map(billingTicketId).whereType<String>().toSet();
   final merged = mergeBillingTicketRows(
-    existing: _rowsOf(remote, companyId),
-    incoming: _rowsOf(local, companyId),
+    existing: serverRows,
+    // A confirmed server settlement wins even over an incorrectly future-dated
+    // local edit. Local flags alone never establish that a ticket was paid.
+    incoming: _rowsOf(local, companyId).where((row) =>
+        !settledIds.contains(billingTicketId(row))),
     now: now,
   );
   final activeIds = <String>{};

@@ -45,6 +45,8 @@ import {
   CreateSaleReturnDto,
 } from "./dto/create-sale.dto";
 import { CreateSalePdfShareLinkDto } from "./dto/create-sale-pdf-share-link.dto";
+import { posTicketAlreadySettled, posTicketCheckoutIdentity } from "./pos-ticket-checkout";
+import { OpenSalesTicketsService } from "./open-sales-tickets.service";
 import { deriveCashTenderChange } from "./cash-change.util";
 import { resolveQuotationLineClassifications } from "./manual-item-classification.util";
 import { MONEY_EPSILON } from "../common/utils/sale-credit-payment.util";
@@ -285,6 +287,7 @@ export class SalesService {
       paymentMethod?: string | null;
       totalSold?: unknown;
       fiscalVoucherType?: string | null;
+      posTicketId?: string | null;
       items?: Array<{
         productId?: string | null;
         productSource?: ProductSource | string | null;
@@ -297,6 +300,10 @@ export class SalesService {
     dto: CreateSaleDto,
   ) {
     const mismatches: string[] = [];
+    if (dto.posTicketId?.trim() && existing.posTicketId &&
+        dto.posTicketId.trim() !== existing.posTicketId) {
+      mismatches.push("posTicketId");
+    }
     const requestedCustomerId = dto.customerId?.trim() || null;
     const requestedCashSessionId = dto.originCashSessionId?.trim() || null;
     const requestedPaymentMethod = dto.paymentMethod?.trim() || "cash";
@@ -1606,6 +1613,13 @@ export class SalesService {
       }
     }
 
+    const posTicketId = posTicketCheckoutIdentity(dto, requestMetadata);
+    if (posTicketId && await this.prisma.sale.findFirst({
+      where: { companyId, posTicketId }, select: { id: true },
+    })) {
+      throw posTicketAlreadySettled();
+    }
+
     let customerFiscalSnapshot: {
       nombre: string;
       telefono: string;
@@ -2094,7 +2108,8 @@ export class SalesService {
           await tx.$queryRaw`SELECT company_id FROM ecf_company_configurations WHERE company_id = ${companyId}::uuid FOR SHARE`;
           const fiscal = await new EcfDocumentQueryService(this.prisma).capabilities(user, tx);
           if (!fiscal.posReady || !fiscal.posAvailableTypes.includes(electronicType)) {
-            throw new ConflictException("ECF_SALE_NOT_READY");
+            throw new ConflictException({ code: "ECF_SALE_NOT_READY",
+              message: "El comprobante electrónico no está disponible. Revisa la habilitación y la numeración antes de cobrar." });
           }
           if (electronicType === "E31") {
             sequenceExpiry = await new EcfSequenceService(this.prisma).e31Expiry(user, tx);
@@ -2125,6 +2140,7 @@ export class SalesService {
             userId: user.id,
             companyId,
             clientRequestId,
+            ...(posTicketId ? { posTicketId } : {}),
             sourceQuotationId,
             customerId,
             cashSessionId: originSession.id,
@@ -2304,9 +2320,18 @@ export class SalesService {
           const preparation = new EcfPreparationService(this.prisma);
           const input = { saleId: sale.id, paymentType: (paymentMethod === "credit" ? 2 : 1) as 1 | 2,
             incomeType: 1 as const, sequenceDueDate: sequenceExpiry?.toISOString().slice(0, 10) };
-          const prepared = electronicType === "E31"
-            ? await preparation.prepareFromSale(user, { ...input, documentType: "E31" }, tx)
-            : await preparation.prepareConsumoFromSale(user, { ...input, documentType: "E32" }, tx);
+          const preparationResult = electronicType === "E31"
+            ? preparation.prepareFromSale(user, { ...input, documentType: "E31" }, tx)
+            : preparation.prepareConsumoFromSale(user, { ...input, documentType: "E32" }, tx);
+          const prepared = await preparationResult.catch((error: unknown) => {
+            // Only local preparation inside this sale transaction is covered.
+            // Dispatch errors after a committed sale must remain uncertain.
+            if (error instanceof ConflictException && error.message === "ECF_EMISSION_CONTRACT_BLOCKED") {
+              throw new ConflictException({ code: "ECF_EMISSION_CONTRACT_BLOCKED",
+                message: "No se registró la venta. Revisa los datos fiscales de la factura antes de volver a cobrar." });
+            }
+            throw error;
+          });
           if (!prepared.ok) {
             throw new ConflictException({ code: prepared.code, message: prepared.safeMessage });
           }
@@ -2339,6 +2364,10 @@ export class SalesService {
           });
         }
 
+        if (posTicketId) {
+          await new OpenSalesTicketsService(this.prisma)
+            .closeSettledTicketInTransaction(tx, user, posTicketId);
+        }
         return createdSale;
       }, SALE_TRANSACTION_OPTIONS);
       perf?.mark("transaction");
@@ -2368,6 +2397,11 @@ export class SalesService {
         if (existing) {
           this.assertIdempotentSaleReplayMatches(existing, dto);
           return existing;
+        }
+        if (posTicketId && await this.prisma.sale.findFirst({
+          where: { companyId, posTicketId }, select: { id: true },
+        })) {
+          throw posTicketAlreadySettled();
         }
         throw new BadRequestException(
           "No se pudo registrar la venta porque ya existe una solicitud fiscal con el mismo identificador.",

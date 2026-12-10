@@ -30,6 +30,37 @@ Map<String, dynamic> snapshot(String? activeId, List<Map<String, dynamic>> rows)
 
 void main() {
   group('mergeBillingDraftSnapshots', () {
+    test('a confirmed server settlement wins over a future local edit', () {
+      final paid = ticket('paid', deletedAt: '2026-12-10T10:00:00Z')
+        ..['closedBySale'] = true;
+      final result = mergeBillingDraftSnapshots(
+        remote: snapshot(null, [paid]),
+        local: snapshot('paid', [ticket('paid', updatedAt: '2099-01-01T00:00:00Z')]),
+        now: DateTime.utc(2026, 12, 10),
+      );
+      expect(result['activeId'], isNull);
+      expect((result['tickets'] as List).single['closedBySale'], isTrue);
+      expect(billingTicketIsTombstone((result['tickets'] as List).single), isTrue);
+    });
+    test('an old paid tombstone still clears the stale editor before local pruning', () {
+      final paid = ticket('paid', deletedAt: '2026-01-01T10:00:00Z')
+        ..['closedBySale'] = true;
+      final result = mergeBillingDraftSnapshots(
+        remote: snapshot(null, [paid]), local: snapshot('paid', [ticket('paid')]),
+        now: DateTime.utc(2026, 12, 10),
+      );
+      expect(result['activeId'], isNull);
+      expect((result['tickets'] as List).single['closedBySale'], isTrue);
+    });
+    test('another company cannot clear a local ticket with a settlement flag', () {
+      final paid = ticket('same-id', deletedAt: '2026-12-10T10:00:00Z')
+        ..['closedBySale'] = true ..['companyId'] = 'company-b';
+      final result = mergeBillingDraftSnapshots(
+        remote: snapshot(null, [paid]), local: snapshot('same-id', [ticket('same-id')]),
+        companyId: 'company-a', now: DateTime.utc(2026, 12, 10),
+      );
+      expect(result['activeId'], 'same-id');
+    });
     test('no pierde tickets que solo conoce el servidor', () {
       final remote = snapshot('a', [
         ticket('a'),

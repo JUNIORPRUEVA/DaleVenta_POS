@@ -55,6 +55,15 @@ Flutter app / PWA / Windows
 
 ## Repository Structure
 
+Shared-ticket checkout (2026-12-10, local candidate): `POST /sales` accepts the
+company-scoped `posTicketId`; a nullable unique `(companyId, posTicketId)` on
+Sale prevents two devices settling the same ticket. Confirmed request replays
+are checked before requiring updated POS metadata. Sale, stock, numbering and
+the shared-ticket tombstone commit together. Historical NULL identities are
+not inferred or backfilled. Known local fiscal-preparation rejection is
+distinct from an uncertain dispatch after commit. See
+`docs/audits/SHARED_TICKET_CHECKOUT_PLAN_20261210.md` for evidence and rollout gates.
+
 Ticket retry identity (2026-11-27): revision zero retains the original POS
 request hash. A subsequent revision is derived from the same company, user,
 device and ticket only across archived RESOLVED_NOT_PERFORMED reviews carrying
