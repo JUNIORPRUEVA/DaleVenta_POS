@@ -38,8 +38,8 @@ export class OpenSalesTicketsService {
    *
    * Es lo que impide que un dispositivo con pocos tickets borre los de los
    * demás. La fila se bloquea dentro de la transacción para que dos equipos
-   * simultáneos no se pisen; si la fila aún no existe, un choque de clave se
-   * reintenta una vez.
+   * simultáneos no se pisen. El candado por empresa protege también la primera
+   * escritura, cuando todavía no hay una fila que bloquear.
    */
   async mergeState(user: TenantUser, dto: unknown) {
     const companyId = requireTenant(user);
@@ -53,6 +53,7 @@ export class OpenSalesTicketsService {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         return await this.prisma.$transaction(async (tx) => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`fullpos:open-tickets:${companyId}`})) IS NULL AS locked`;
           await tx.$queryRaw`SELECT company_id FROM open_sales_ticket_states WHERE company_id = ${companyId}::uuid FOR UPDATE`;
           const current = await tx.openSalesTicketState.findUnique({
             where: { companyId },

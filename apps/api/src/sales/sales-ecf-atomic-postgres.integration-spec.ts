@@ -11,6 +11,7 @@ import * as fiscalMapper from "../ecf/fiscal-core/alanube-dom.mapper";
 import { EcfSaleFiscalAdapter } from "../ecf/pos/ecf-sale-fiscal.adapter";
 import { mapSaleSnapshotToEcfDocument } from "../ecf/pos/ecf-sale-adapter";
 import { mapEcfToDosaDraft } from "../ecf/provider/dosa/dosa-ecf.mapper";
+import { OpenSalesTicketsService } from "./open-sales-tickets.service";
 
 const local = process.env.ECF_POSTGRES_UAT === "true" ? describe : describe.skip;
 local("atomic electronic checkout on owned PostgreSQL, with no external emission", () => {
@@ -61,6 +62,30 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect((await db.product.findFirstOrThrow({ where: { companyId: f.companyId, id: f.product.id } })).stock.toString()).toBe("10");
     expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: "E31" } })).nextNumber).toBe(1);
   }
+  it("serializes initial ticket writes even when the company state row does not exist", async () => {
+    const f = await fixture();
+    const delayed = db.$extends({ query: { openSalesTicketState: {
+      async findUnique({ args, query }) {
+        const value = await query(args);
+        // Enlarge the real race window after the read, not a mock transaction.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return value;
+      },
+    } } });
+    const tickets = new OpenSalesTicketsService(delayed as unknown as PrismaService);
+    const stamp = new Date().toISOString();
+    const rows = Array.from({ length: 8 }, (_, index) => ({
+      id: `device-${index}`, title: `Device ${index}`, updatedAt: stamp,
+      items: [{ qty: 1 }],
+    }));
+    await Promise.all(rows.map(row => tickets.mergeState(f.user, { tickets: [row] })));
+    await Promise.all(rows.slice(0, 4).map(row => tickets.replaceState(f.user, { tickets: [row] })));
+    const saved = await tickets.getState(f.user);
+    expect(saved.tickets.map((row: any) => row.id).sort())
+      .toEqual(rows.map(row => row.id).sort());
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(0);
+  });
+
   it.each(["DOSA_EMISSION_ENABLED", "DOSA_PRODUCTION_EMISSION_ENABLED", "DOSA_CONFIRMED_DGII_OUTCOMES_ENABLED"])("rejects %s=false before financial or inventory writes", async key => {
     const f = await fixture(); process.env[key] = "false";
     await expect(sales.create(f.user, f.dto)).rejects.toThrow(); await expectUntouched(f);

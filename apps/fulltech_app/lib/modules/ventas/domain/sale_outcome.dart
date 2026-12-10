@@ -7,8 +7,8 @@
 /// un rechazo por existencias se conservaba como cobro incierto y generaba una
 /// incidencia que ninguna consulta podía cerrar, porque la venta nunca existió.
 ///
-/// La clasificación NO se hace por código HTTP. Se hace por el código de negocio
-/// que emite el backend, después de auditar DÓNDE se lanza cada uno:
+/// Un rechazo definitivo exige una respuesta HTTP fiable y un código de negocio
+/// auditado. Un código dentro de un error de transporte no prueba el rechazo:
 ///
 ///  - `definitivelyRejected` — el backend garantiza que no hubo venta, pago,
 ///    movimiento de caja, descuento de inventario ni documento fiscal con

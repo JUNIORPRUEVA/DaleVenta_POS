@@ -34,7 +34,7 @@ import 'package:path/path.dart' as p;
 ///     -d windows \
 ///     --dart-define=FULLPOS_UAT_PROFILE=true \
 ///     --dart-define=API_BASE_URL=http://127.0.0.1:46554 \
-///     --dart-define=SALES_EVIDENCE_DIR=<temporary-evidence-directory>
+///     --dart-define=SALES_EVIDENCE_DIR=TEMPORARY_EVIDENCE_DIRECTORY
 /// DALEVENTAS_POS_ROOT must point to its isolated storage subdirectory.
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
