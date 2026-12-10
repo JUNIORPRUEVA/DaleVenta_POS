@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../api/env.dart';
+import '../app_update/app_release_signal.dart';
 import '../auth/auth_provider.dart';
 import '../auth/auth_repository.dart';
 import '../auth/token_storage.dart';
@@ -103,6 +104,8 @@ class OperationsRealtimeService {
   OperationsRealtimeService(this._storage);
 
   final TokenStorage _storage;
+  final _appReleaseController = StreamController<AppReleaseSignal>.broadcast();
+  Stream<AppReleaseSignal> get appReleaseStream => _appReleaseController.stream;
   final StreamController<OperationsRealtimeMessage> _controller =
       StreamController<OperationsRealtimeMessage>.broadcast();
   final StreamController<ClientsRealtimeMessage> _clientsController =
@@ -173,6 +176,7 @@ class OperationsRealtimeService {
     socket.onConnect((_) {
       if (_socketIdentity == identity) {
         _productController.add('');
+        _appReleaseController.add(const AppReleaseSignal.reconnected());
       }
       final user = authState.user;
       final companyId = user?.companyId?.trim() ?? '';
@@ -188,6 +192,12 @@ class OperationsRealtimeService {
           updatedAt: DateTime.now(),
         ),
       );
+    });
+
+    socket.on('app-release.published', (data) {
+      if (_socketIdentity != identity) return;
+      final signal = AppReleaseSignal.parse(data);
+      if (signal != null) _appReleaseController.add(signal);
     });
 
     socket.on('product.changed', (data) {

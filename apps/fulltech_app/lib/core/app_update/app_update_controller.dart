@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -44,8 +45,9 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     this._verifier,
     this._signatureVerifier,
     this._installer,
-    this._trustPolicy,
-  ) : super(AppUpdateState.initial());
+    this._trustPolicy, {
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now, super(AppUpdateState.initial());
 
   final AppUpdateRepository _repository;
   final UpdatePersistence _persistence;
@@ -55,6 +57,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
   final UpdateSignatureVerifier _signatureVerifier;
   final AppUpdateInstaller _installer;
   final UpdateTrustPolicy _trustPolicy;
+  final DateTime Function() _now;
   Future<void>? _checkFuture;
   Future<void>? _downloadFuture;
   Future<void>? _loadFuture;
@@ -68,6 +71,98 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
   static const Duration _initialCheckDelay = Duration(seconds: 3);
   Timer? _initialCheckTimer;
   Timer? _recoveryTimer;
+  Timer? _safetyTimer;
+  Timer? _releaseSignalTimer;
+  Timer? _reconnectCheckTimer;
+  bool _reconnectCheckPending = false;
+  int _lastHintedBuild = 0;
+  int? _pendingHintedBuild;
+  static const safetyCheckInterval = Duration(hours: 6);
+
+  Future<void> checkAfterResume() async {
+    if (_lastCheckedAt != null &&
+        _now().difference(_lastCheckedAt!) < safetyCheckInterval) { return; }
+    await checkNow();
+  }
+
+  Future<void> checkAfterReconnect() async {
+    if (!mounted || _installerHandedOff) return;
+    _reconnectCheckPending = true;
+    if (!_foreground) return;
+    final busy = _checkFuture != null || _downloadFuture != null ||
+        _installRequestFuture != null ||
+        state.phase == AppUpdatePhase.waitingSafeState;
+    final elapsed = _lastCheckedAt == null
+        ? _minimumRecheckInterval : _now().difference(_lastCheckedAt!);
+    if (busy || elapsed < _minimumRecheckInterval) {
+      // Coalesce reconnects without dropping a missed publication inside the
+      // minimum query interval or joining an older in-flight check.
+      _reconnectCheckTimer ??= Timer(
+        busy ? const Duration(seconds: 15)
+            : _minimumRecheckInterval - elapsed,
+        () {
+          _reconnectCheckTimer = null;
+          if (mounted && _reconnectCheckPending) {
+            unawaited(checkAfterReconnect());
+          }
+        },
+      );
+      return;
+    }
+    _reconnectCheckTimer?.cancel();
+    _reconnectCheckTimer = null;
+    _reconnectCheckPending = false;
+    await checkNow();
+  }
+
+  Future<void> onReleasePublished(int build) async {
+    if (build <= _lastHintedBuild || build <= 0 || !mounted) return;
+    try {
+      await _ensureLoaded();
+      final installed = state.installedRelease ?? await _repository.readInstalledRelease();
+      if (!mounted || build <= _lastHintedBuild || installed == null || installed.platform != ReleasePlatform.windows ||
+          build <= installed.currentBuild) { return; }
+      _lastHintedBuild = build;
+      _pendingHintedBuild = build;
+      _scheduleReleaseSignalCheck();
+    } catch (error, stack) {
+      if (mounted) _reportUpdaterFailure(error, stack, 'CHECK_ERROR');
+    }
+  }
+
+  void _scheduleReleaseSignalCheck({Duration? delay}) {
+    if (!mounted || !_foreground || _pendingHintedBuild == null ||
+        _releaseSignalTimer != null || _installerHandedOff) { return; }
+    _releaseSignalTimer = Timer(delay ?? Duration(milliseconds: 500 + Random().nextInt(2500)), () async {
+      _releaseSignalTimer = null;
+      if (!mounted || !_foreground) return;
+      if (_checkFuture != null || _downloadFuture != null ||
+          _installRequestFuture != null || state.phase == AppUpdatePhase.waitingSafeState) {
+        _scheduleReleaseSignalCheck(delay: const Duration(seconds: 15));
+        return;
+      }
+      final hint = _pendingHintedBuild;
+      await checkNow(force: true);
+      if (!mounted) return;
+      if (_pendingHintedBuild == hint) _pendingHintedBuild = null;
+      _scheduleReleaseSignalCheck();
+    });
+  }
+
+  void _armSafetyCheck() {
+    _safetyTimer?.cancel();
+    _safetyTimer = null;
+    if (!mounted || !_foreground || !_automaticRecovery || _installerHandedOff ||
+        state.installedRelease?.platform != ReleasePlatform.windows) { return; }
+    final elapsed = _lastCheckedAt == null ? Duration.zero : _now().difference(_lastCheckedAt!);
+    final remaining = safetyCheckInterval - elapsed;
+    _safetyTimer = Timer(remaining < const Duration(minutes: 1)
+        ? const Duration(minutes: 1) : remaining, () async {
+      _safetyTimer = null;
+      await checkAfterResume();
+      if (mounted) _armSafetyCheck();
+    });
+  }
   bool _automaticRecovery = false;
   bool _foreground = true;
   bool _needsRecovery = false;
@@ -85,10 +180,19 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
   void onForegroundChanged(bool foreground) {
     _foreground = foreground;
     if (!foreground) {
+      _safetyTimer?.cancel();
+      _safetyTimer = null;
+      _releaseSignalTimer?.cancel();
+      _releaseSignalTimer = null;
+      _reconnectCheckTimer?.cancel();
+      _reconnectCheckTimer = null;
       _recoveryTimer?.cancel();
       _recoveryTimer = null;
     } else {
       _scheduleRecovery();
+      _armSafetyCheck();
+      _scheduleReleaseSignalCheck();
+      if (_reconnectCheckPending) unawaited(checkAfterReconnect());
     }
   }
 
@@ -146,6 +250,9 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
 
   @override
   void dispose() {
+    _safetyTimer?.cancel();
+    _releaseSignalTimer?.cancel();
+    _reconnectCheckTimer?.cancel();
     _initialCheckTimer?.cancel();
     _recoveryTimer?.cancel();
     super.dispose();
@@ -176,7 +283,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     if (_downloadFuture != null) return _downloadFuture!;
 
     if (!force && _lastCheckedAt != null) {
-      final elapsed = DateTime.now().difference(_lastCheckedAt!);
+      final elapsed = _now().difference(_lastCheckedAt!);
       if (elapsed < _minimumRecheckInterval) return;
     }
 
@@ -555,7 +662,8 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
     try {
       final manifest = await _repository.checkForUpdate(installedRelease);
       if (!mounted) return;
-      _lastCheckedAt = DateTime.now();
+      _lastCheckedAt = _now();
+      _armSafetyCheck();
       if (_needsRecovery) {
         TraceLog.log('AppUpdate', 'check recovered after transient failure');
       }

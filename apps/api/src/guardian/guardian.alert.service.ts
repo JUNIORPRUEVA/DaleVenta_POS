@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ALERT_IMMEDIATE_SEVERITIES, ALERT_DIAGNOSIS_WAIT_SEVERITIES } from './guardian.alert.readiness';
 import { resolveGuardianConfig } from './guardian.config';
+import { updaterNetworkAlertKey } from './guardian.updater-alert-policy';
 import { guardianSecretValue } from './guardian.secret';
 import { formatGuardianDateTime } from './guardian.time';
 import {
@@ -228,6 +229,7 @@ export class GuardianAlertService {
       .findMany({
         where: {
           alerts: { none: { kind: 'initial' } },
+          evidences: { none: { kind: 'updater_alert_grouped' } },
           diagnoses: {
             some: { status: GuardianDiagnosisStatus.DONE, createdAt: { gte: since } },
           },
@@ -260,6 +262,7 @@ export class GuardianAlertService {
     if (!resolveGuardianConfig().alertsEnabled) return 0;
     const rows = await this.prisma.guardianIncident.findMany({
       where: { alerts: { none: { kind: 'initial' } }, company: { guardianEnabled: true },
+        evidences: { none: { kind: 'updater_alert_grouped' } },
         severity: { in: [GuardianSeverity.SEV1, GuardianSeverity.SEV2,
           ...(String(process.env.GUARDIAN_ALERT_SEV3_ENABLED ?? 'true') !== 'false' ? [GuardianSeverity.SEV3] : []),
           ...(String(process.env.GUARDIAN_ALERT_SEV4_ENABLED ?? 'false') === 'true' ? [GuardianSeverity.SEV4] : [])] },
@@ -290,6 +293,7 @@ export class GuardianAlertService {
         impactSummary: true,
         fingerprint: true,
         payload: true,
+        deviceId: true,
       },
     });
     if (!incident) return { created: false, skipped: 'INCIDENT_NOT_FOUND' };
@@ -307,7 +311,8 @@ export class GuardianAlertService {
       return { created: false, skipped: 'SEV3_DISABLED', severity };
     }
 
-    const baseDedupeKey = `guardian:alert:initial:${incident.id}`;
+    const groupedUpdaterKey = updaterNetworkAlertKey(incident);
+    const baseDedupeKey = groupedUpdaterKey ?? `guardian:alert:initial:${incident.id}`;
     const existing = await this.prisma.guardianAlert.findFirst({
       where: { incidentId: incident.id, kind: 'initial' },
       orderBy: { createdAt: 'asc' },
@@ -327,6 +332,8 @@ export class GuardianAlertService {
     // Un destinatario por alerta: si un número administrativo falla, el otro
     // sigue recibiendo el aviso y cada uno conserva su propia auditoría.
     let firstAlertId: string | undefined;
+    let createdAny = false;
+    let groupedAny = false;
     for (const recipient of recipients) {
       const dedupeKey =
         recipients.length === 1
@@ -352,23 +359,44 @@ export class GuardianAlertService {
         // única de `dedupeKey` garantiza exactamente una alerta inicial.
         if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
           const concurrent = await this.prisma.guardianAlert.findFirst({
-            where: { incidentId: incident.id, kind: 'initial' },
+            where: { dedupeKey, incident: { companyId: incident.companyId } },
             orderBy: { createdAt: 'asc' },
-            select: { id: true },
+            select: { id: true, incidentId: true },
           });
+          if (groupedUpdaterKey && concurrent) {
+            firstAlertId = firstAlertId ?? concurrent.id;
+            groupedAny = groupedAny || concurrent.incidentId !== incident.id;
+            continue;
+          }
           return {
             created: false,
             alertId: concurrent?.id,
-            skipped: 'ALREADY_QUEUED',
+            skipped: groupedUpdaterKey ? 'UPDATER_REPEAT_GROUPED' : 'ALREADY_QUEUED',
             severity,
           };
         }
         throw error;
       }
+      createdAny = true;
       firstAlertId = firstAlertId ?? alert.id;
     }
 
-    return { created: true, alertId: firstAlertId, severity, scheduledFor };
+    if (groupedAny && !createdAny) {
+      // Persist the decision so recovery scans cannot be starved by already
+      // grouped incidents. This is evidence, never a resolved incident/status.
+      const recorded = await this.prisma.guardianEvidence.findFirst({where:{
+        incidentId: incident.id, incident: { companyId: incident.companyId },
+        kind: 'updater_alert_grouped',
+      },select:{id:true}});
+      if (!recorded) await this.prisma.guardianEvidence.create({data:{
+        incidentId: incident.id, kind:'updater_alert_grouped',
+        label:'Aviso de red agrupado; incidencia conservada',
+        content:{alertId:firstAlertId, windowHours:6},
+      }});
+    }
+    return { created: createdAny, alertId: firstAlertId, severity, scheduledFor,
+      ...(!createdAny ? {skipped: groupedAny ? 'UPDATER_REPEAT_GROUPED' : 'ALREADY_QUEUED'} : {}),
+    };
   }
 
   /** Destinatarios administrativos configurados (lista oficial). */

@@ -6,6 +6,19 @@ throttle. Bounded GET retries and a fixed production-only HTTPS fallback never
 replace the API used for sales, sessions or fiscal operations. Existing verified
 packages, hash/signature policy and explicit installer handoff remain authoritative.
 
+Updater release signal (2026-12-10 local candidate, not deployed): a committed
+public Windows/stable publication signals connected applications through the
+existing authenticated realtime channel. The client ignores installed/older or
+duplicate builds, obtains the authoritative manifest and retains user-requested
+installation with critical-operation barriers. Startup/reconnection and a quiet
+six-hour foreground check cover missed signals. Repeated low-severity updater
+DNS/timeout alerts are grouped per company/device/cause/severity in fixed six-hour
+occurrence windows, preserving every incident and an auditable grouping decision.
+Integrity, TLS, permissions, critical incidents and other modules are excluded.
+Sharing/access failures of the update state file receive bounded retries; an
+unconfirmed write cannot advertise a prepared package. This does not repair a
+client's permanent permissions or claim elimination of all network failures.
+
 Last audited: 2026-09-02.
 
 This document describes confirmed product behavior from repository evidence only. Business rules not directly evidenced here are marked for owner validation.

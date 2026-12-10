@@ -26,8 +26,14 @@ http.createServer((req,res)=>{
 
 async function ready(base) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    try { return await fetch(`${base}/desktop-updates/check?platform=windows&channel=stable&build=150&version=1.0.6`,
-      { signal: AbortSignal.timeout(1000) }); } catch { /* Container starting. */ }
+    try {
+      const response = await fetch(`${base}/desktop-updates/check?platform=windows&channel=stable&build=150&version=1.0.6`,
+        { signal: AbortSignal.timeout(1000) });
+      // NGINX can listen before the disposable upstream has started. Other
+      // responses still reach the assertions, and persistent 502/503 fail.
+      if (![502, 503].includes(response.status)) return response;
+      await response.arrayBuffer();
+    } catch { /* Container starting. */ }
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   throw Error('local proxy did not become ready');

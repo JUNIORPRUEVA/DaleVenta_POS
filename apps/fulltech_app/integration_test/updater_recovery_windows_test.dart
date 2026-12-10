@@ -5,9 +5,16 @@ import 'package:daleventa_pos/core/app_update/app_update_controller.dart';
 import 'package:daleventa_pos/core/app_update/app_update_models.dart';
 import 'package:daleventa_pos/core/app_update/app_update_repository.dart';
 import 'package:daleventa_pos/core/app_update/update_trust_policy.dart';
+import 'package:daleventa_pos/core/app_update/app_update_release_signals.dart';
+import 'package:daleventa_pos/core/api/env.dart';
+import 'package:daleventa_pos/core/auth/auth_provider.dart';
+import 'package:daleventa_pos/core/auth/token_storage.dart';
+import 'package:daleventa_pos/core/models/user_model.dart';
+import 'package:daleventa_pos/core/realtime/operations_realtime_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:integration_test/integration_test.dart';
 
 import '../test/core/app_update/app_update_controller_test.dart' as fixture;
@@ -26,8 +33,64 @@ class _LocalRepository extends AppUpdateRepository {
       );
 }
 
+class _FixtureStorage extends TokenStorage {
+  _FixtureStorage(this.token);
+  final String token;
+  @override
+  Future<String?> getAccessToken() async => token;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets('native Windows receives a real release socket signal and checks once without installing', (tester) async {
+    final target = Uri.parse(Env.apiBaseUrl);
+    expect(target.host, '127.0.0.1');
+    expect(target.port, 4004);
+    final dio = Dio(BaseOptions(connectTimeout: const Duration(seconds:5), receiveTimeout: const Duration(seconds:5)));
+    final installer = fixture.FakeAppUpdateInstaller();
+    final controller = AppUpdateController(
+      _LocalRepository(dio, [target.resolve('/api/app-updates/check')]),
+      fixture.FakeUpdatePersistence(), const fixture.FakeRestartGuard(true),
+      fixture.FakeUpdateDownloader(), const fixture.FakeUpdateVerifier(),
+      fixture.FakeUpdateSignatureVerifier(), installer,
+      const UpdateTrustPolicy(allowUnsignedProduction:false, allowedHosts:{'127.0.0.1'}),
+    );
+    OperationsRealtimeService? realtime;
+    ProviderContainer? container;
+    try {
+      await tester.runAsync(() async {
+      final session=(await dio.get<Map<String,dynamic>>('${target.origin}/fixture-session')).data!;
+      realtime=OperationsRealtimeService(_FixtureStorage(session['token'] as String));
+      container=ProviderContainer(overrides:[appUpdateProvider.overrideWith((_)=>controller),
+        operationsRealtimeServiceProvider.overrideWithValue(realtime!)]);
+      container!.read(appUpdateReleaseSignalsProvider);
+      await controller.checkNow();
+      await realtime!.connect(AuthState(initialized:true,isAuthenticated:true,user:UserModel(
+        id:session['userId'] as String,companyId:session['companyId'] as String,
+        email:'fixture@example.test',nombreCompleto:'Fixture',telefono:'',role:'ADMIN')));
+      for(var i=0;i<50;i++) {
+        if((await dio.get<Map<String,dynamic>>('${target.origin}/fixture-stats')).data!['connections']==1) break;
+        await Future<void>.delayed(const Duration(milliseconds:100));
+      }
+      await dio.post('${target.origin}/fixture-publish');
+      for(var i=0;i<70;i++) {
+        if((await dio.get<Map<String,dynamic>>('${target.origin}/fixture-stats')).data!['checks']==2) break;
+        await Future<void>.delayed(const Duration(milliseconds:100));
+      }
+      expect((await dio.get<Map<String,dynamic>>('${target.origin}/fixture-stats')).data!['checks'],2);
+      await dio.post('${target.origin}/fixture-publish');
+      await Future<void>.delayed(const Duration(seconds:4));
+      expect((await dio.get<Map<String,dynamic>>('${target.origin}/fixture-stats')).data!['checks'],2);
+    });
+    expect(installer.launches,0);
+    expect(controller.state.blocksUsage,isFalse);
+    } finally {
+      realtime?.disconnect();
+      if (container != null) { container!.dispose(); }
+      else { controller.dispose(); }
+      dio.close(force:true);
+    }
+  },skip:!Platform.isWindows || !const bool.fromEnvironment('UPDATER_SIGNAL_UAT'), timeout:const Timeout(Duration(seconds:40)));
   testWidgets(
     'Windows engine recovers public update GET using only isolated loopback providers',
     (tester) async {

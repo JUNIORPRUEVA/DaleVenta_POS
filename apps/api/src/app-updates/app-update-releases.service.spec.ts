@@ -123,17 +123,48 @@ function buildService(initial: ReturnType<typeof draft>[] = [], env: Record<stri
     deleteObject: jest.fn(async () => ({ ok: true })),
     resolveDownloadUrl: jest.fn(async () => "https://downloads.example.com/fresh-installer.exe"),
   };
+  const realtime = { emitOps: jest.fn() };
   const service = new AppUpdatesService(prisma as any, {
     get: jest.fn((key: string) => env[key]),
-  } as any, r2 as any);
+  } as any, r2 as any, realtime as any);
 
   jest.spyOn((service as any).logger, "log").mockImplementation(() => undefined);
   jest.spyOn((service as any).logger, "error").mockImplementation(() => undefined);
 
-  return { service, prisma, rows, r2 };
+  return { service, prisma, rows, r2, realtime };
 }
 
 describe("App release administration", () => {
+  it("signals a committed public Windows release without download URLs", async () => {
+    const { service, rows, realtime } = buildService([draft({ id: "signal-release" })]);
+    realtime.emitOps.mockImplementation(() => {
+      expect(rows[0].status).toBe(AppReleaseStatus.PUBLISHED);
+    });
+    await service.publishRelease("signal-release");
+    expect(realtime.emitOps).toHaveBeenCalledTimes(1);
+    expect(realtime.emitOps).toHaveBeenCalledWith("app-release.published", {
+      eventId: "app-release:signal-release", platform: "windows", channel: "stable", buildNumber: 131,
+    });
+    await expect(service.publishRelease("signal-release")).rejects.toThrow();
+    expect(realtime.emitOps).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not signal a failed publication or non-Windows release", async () => {
+    const { service, prisma, realtime } = buildService([draft({ id: "failed-signal" })]);
+    prisma.$transaction.mockRejectedValueOnce(new Error("synthetic rollback"));
+    await expect(service.publishRelease("failed-signal")).rejects.toThrow("synthetic rollback");
+    expect(realtime.emitOps).not.toHaveBeenCalled();
+    const mobile = buildService([draft({ id: "mobile-signal", platform: AppReleasePlatform.ANDROID })]);
+    await mobile.service.publishRelease("mobile-signal");
+    expect(mobile.realtime.emitOps).not.toHaveBeenCalled();
+  });
+
+  it("a delivery failure cannot undo a committed publication", async () => {
+    const { service, rows, realtime } = buildService([draft({ id: "offline-relay" })]);
+    realtime.emitOps.mockImplementation(() => { throw new Error("synthetic socket failure"); });
+    await expect(service.publishRelease("offline-relay")).resolves.toMatchObject({ status: "published" });
+    expect(rows[0].status).toBe(AppReleaseStatus.PUBLISHED);
+  });
   it("creates a DRAFT release", async () => {
     const { service } = buildService();
 

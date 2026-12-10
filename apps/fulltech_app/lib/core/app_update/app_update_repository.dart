@@ -116,8 +116,9 @@ class AppUpdateRepository {
         final endpoint =
             endpoints[attempt == 0 || endpoints.length == 1 ? 0 : 1];
         if (attempt > 0) await _delay(Duration(milliseconds: 500 * attempt));
+        var backupReturnedHtml = false;
         try {
-          final response = await dio.get<Map<String, dynamic>>(
+          final response = await dio.get<dynamic>(
             endpoint.toString(),
             options: Options(followRedirects: false),
             queryParameters: {
@@ -128,8 +129,20 @@ class AppUpdateRepository {
             },
           );
 
+          final data = response.data;
+          if (data is! Map) {
+            // An undeployed/rolled-back backup can return the website (200).
+            // Reject it, but retain the primary network failure for recovery.
+            if (attempt > 0 && endpoints.length > 1 && primaryFailure != null &&
+                data is String && data.trimLeft().startsWith('<')) {
+              backupReturnedHtml = true;
+              Error.throwWithStackTrace(primaryFailure, primaryStack!);
+            }
+            throw const FormatException('Update manifest must be a JSON object');
+          }
+
           // Keep the existing strict parser and its numeric-string compatibility.
-          final parsed = UpdateManifest.fromJson(response.data ?? const {});
+          final parsed = UpdateManifest.fromJson(Map<String, dynamic>.from(data));
           final safe = parsed.isNewerThan(installedRelease.currentBuild)
               ? parsed
               : UpdateManifest.noUpdate();
@@ -140,6 +153,9 @@ class AppUpdateRepository {
           );
           return safe;
         } catch (error, stack) {
+          if (backupReturnedHtml) {
+            Error.throwWithStackTrace(primaryFailure!, primaryStack!);
+          }
           if (attempt == 0) {
             primaryFailure = error;
             primaryStack = stack;

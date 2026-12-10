@@ -36,6 +36,7 @@ class _Adapter implements HttpClientAdapter {
     requests.add(options);
     final result = reply(options, requests.length);
     if (result is Exception) throw result;
+    if (result is ResponseBody) return result;
     return ResponseBody.fromString(
       jsonEncode(result),
       200,
@@ -90,6 +91,21 @@ AppUpdateController _app(fixture.FakeAppUpdateRepository repository) =>
     );
 
 void main() {
+  test('HTML 200 backup retains the original DNS failure and remains recoverable', () async {
+    final adapter = _Adapter((options, attempt) => attempt == 1
+      ? DioException.connectionError(requestOptions:options, reason:'synthetic DNS',
+          error:const SocketException('synthetic lookup', osError:OSError('DNS',11001)))
+      : ResponseBody.fromString('<!doctype html><title>Website</title>',200,
+          headers:{Headers.contentTypeHeader:['text/html']}));
+    final dio = Dio()..httpClientAdapter = adapter;
+    addTearDown(dio.close);
+    final repo = AppUpdateRepository(dio:dio,
+      checkEndpoints:[Uri.parse('https://primary.example/check'),Uri.parse('https://backup.example/check')],
+      delay:(_) async {});
+    await expectLater(repo.checkForUpdate(installed), throwsA(predicate<Object>((e) =>
+      isRecoverableUpdateCheck(e) && updateCheckFailureStage(e) == 'dns_11001')));
+    expect(adapter.requests.length,2);
+  });
   test(
     'legacy numeric-string manifest fields retain existing parser compatibility',
     () async {
@@ -418,6 +434,7 @@ void main() {
     expect(controller.state.blocksUsage, isFalse);
     await tester.pump(const Duration(minutes: 20));
     expect(repo.requests, 2);
+    controller.onForegroundChanged(false);
   });
 
   testWidgets(
@@ -458,6 +475,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       expect(repo.requests, 2);
       expect(controller.state.blocksUsage, isFalse);
+      controller.onForegroundChanged(false);
     },
   );
 }

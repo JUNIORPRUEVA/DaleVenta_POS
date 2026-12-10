@@ -7,6 +7,17 @@ fallback is fixed to the owned HTTPS host and only attached to the official
 production API; main API/authentication and all existing proxy routes are unchanged.
 See docs/audits/UPDATER_RECOVERY_20261204.md for validation and rollout gates.
 
+Local release-signal candidate (2026-12-10): AppUpdatesService emits only public
+release identity after the publication transaction commits. Existing Socket.IO
+authentication/rooms deliver the hint; no download URL, credential or company data
+is broadcast. The Windows bridge validates the event and lets the updater fetch
+its existing public manifest. Quiet resume checks, reconnect catch-up and a
+six-hour foreground safety timer replace frequent successful lifecycle checks;
+transient recovery remains bounded. Guardian uses its existing unique alert key
+and evidence table to group repeated low-severity updater network alerts without
+schema changes. Grouped evidence prevents recovery scans starving urgent alerts.
+These changes have no authority over sales, fiscal, auth or license data.
+
 Last audited: 2026-09-02.
 
 ## High-Level Architecture

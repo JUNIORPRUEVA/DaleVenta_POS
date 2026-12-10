@@ -10,6 +10,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'core/app_update/app_update_controller.dart';
+import 'core/app_update/app_update_release_signals.dart';
 import 'core/ai_assistant/presentation/widgets/global_ai_assistant_entry_point.dart';
 import 'core/widgets/mobile_presentation_theme.dart';
 import 'features/onboarding/presentation/widgets/activation_entry_point.dart';
@@ -383,7 +384,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     unawaited(
       _lifecycleCoordinator.runUpdateCheck(() async {
         if (Env.appUpdatesDisabled) return;
-        await updater.checkNow();
+        await updater.checkAfterResume();
       }, succeeded: () => updater.lastSuccessfulCheckAt != previousUpdateCheck),
     );
     final authState = ref.read(authStateProvider);
@@ -434,6 +435,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             .runOnce(trigger: RecoveryTrigger.syncCompleted);
       };
       ref.watch(operationsDataRefreshProvider);
+      ref.watch(appUpdateReleaseSignalsProvider);
     }
     ref.watch(appUpdateProvider);
     final router = ref.watch(routerProvider);
