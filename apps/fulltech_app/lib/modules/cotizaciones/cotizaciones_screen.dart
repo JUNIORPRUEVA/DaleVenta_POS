@@ -1775,7 +1775,21 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       companyId: companyId,
     );
     final parsed = _parseTicketSnapshotRows(merged);
-    if (parsed.tickets.isEmpty) return;
+    if (parsed.tickets.isEmpty) {
+      // Empty/pristine snapshots do not authorize replacing an editor that is
+      // still opening a quotation. Only an explicit deletion of its identity
+      // can clear the live editor.
+      if (!parsed.tombstones.containsKey(_activeDesktopTicketId)) return;
+      // The final shared ticket can also be deleted remotely. Keep its
+      // tombstone, but give the editor a new local empty ticket identity.
+      parsed.tickets.add(_DesktopTicketDraft.empty(
+        id: _newId(),
+        title: 'Ticket 1',
+        companyId: companyId,
+        createdByUserId: _sessionUserId,
+        createdByUserName: _sessionUserName,
+      ));
+    }
     final preferredActiveId = (merged['activeId'] ?? '').toString().trim();
     final nextActiveId = parsed.tickets.any(
       (ticket) => ticket.id == preferredActiveId,

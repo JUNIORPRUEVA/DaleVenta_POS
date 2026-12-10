@@ -190,7 +190,7 @@ void main() {
     dio.close(force: true);
   });
 
-  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'fiscal-classification']) {
+  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'audit-failure', 'fiscal-classification']) {
     test('Windows release attempt durability: $mode', () async {
       var posts = 0;
       final dio = Dio();
@@ -213,7 +213,7 @@ void main() {
           throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
         }
         if (mode == '403') return ResponseBody.fromString('{"message":"denied"}', 403, headers: {Headers.contentTypeHeader: ['application/json']});
-        if (mode == 'stock-conflict') {
+        if (mode == 'stock-conflict' || mode == 'audit-failure') {
           return ResponseBody.fromString(jsonEncode({
             'code': 'INSUFFICIENT_WAREHOUSE_STOCK',
             'message': 'El stock cambió mientras el dispositivo estaba sin conexión.',
@@ -232,9 +232,14 @@ void main() {
         final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
         await db.execute("CREATE TRIGGER no_attempt BEFORE INSERT ON pending_actions BEGIN SELECT RAISE(ABORT, 'phase16 storage unavailable'); END");
       }
+      if (mode == 'audit-failure') {
+        await store.readCacheEntry('warmup');
+        final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
+        await db.execute("CREATE TRIGGER no_audit BEFORE INSERT ON sale_attempt_audit BEGIN SELECT RAISE(ABORT, 'audit storage unavailable'); END");
+      }
       if (mode == 'success') {
         expect((await charge(repo, 'request-a'))?.id, 'remote-sale-a');
-      } else if (mode == 'stock-conflict') {
+      } else if (mode == 'stock-conflict' || mode == 'audit-failure') {
         await expectLater(charge(repo, 'request-a'), throwsA(isA<ApiException>()
           .having((e) => e.message, 'customer explanation', contains('Cantidad solicitada: 4. Disponible: 2.'))
           .having((e) => e.message, 'nothing was charged', contains('No se completó la venta'))
@@ -252,6 +257,11 @@ void main() {
           await expectLater(charge(repo, 'request-b'), throwsA(anything));
           expect(posts, 1, reason: 'This second request has identical cart contents inside the 30-minute guard window');
         }
+      } else if (mode == 'audit-failure') {
+        expect(remaining.single.type, 'sales.attempt');
+        expect(remaining.single.idempotencyKey, 'request-a');
+        expect(await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a'), isEmpty);
       } else if (mode == 'stock-conflict') {
         // Un rechazo por existencias revierte toda la venta en el servidor:
         // nada quedó registrado y el intento NO debe sobrevivir como «cobro

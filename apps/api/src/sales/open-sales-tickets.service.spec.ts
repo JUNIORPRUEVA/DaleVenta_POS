@@ -37,6 +37,24 @@ const buildService = (existingTickets: unknown[], activeTicketId: string | null)
 };
 
 describe("OpenSalesTicketsService.mergeState", () => {
+  it("preserves server tickets when a legacy PUT sends an empty snapshot", async () => {
+    const { service, saved } = buildService([
+      { id: "server", items: [{ qty: 1 }], updatedAt: "2026-12-07T10:00:00Z" },
+    ], "server");
+    await service.replaceState(USER as never, { tickets: [], activeId: null });
+    expect((saved[0].tickets as Array<{ id: string }>).map(t => t.id)).toEqual(["server"]);
+  });
+
+  it("does not resurrect a deleted ticket through an older app's PUT", async () => {
+    const { service, saved } = buildService([
+      { id: "deleted", deletedAt: "2026-12-09T10:00:00Z", updatedAt: "2026-12-09T10:00:00Z" },
+    ], null);
+    await service.replaceState(USER as never, {
+      tickets: [{ id: "deleted", createdAt: "2026-12-07T10:00:00Z", items: [{ qty: 1 }] }],
+    });
+    expect((saved[0].tickets as Array<Record<string, unknown>>)[0].deletedAt).toBe("2026-12-09T10:00:00Z");
+  });
+
   it("merges with the stored list instead of replacing it", async () => {
     const { service, saved } = buildService(
       [

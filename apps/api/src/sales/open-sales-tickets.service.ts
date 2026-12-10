@@ -27,36 +27,10 @@ export class OpenSalesTicketsService {
   }
 
   async replaceState(user: TenantUser, dto: unknown) {
-    const companyId = requireTenant(user);
-    const body = this.asRecord(dto);
-    const activeId = this.optionalString(body["activeId"]);
-    const rawTickets = Array.isArray(body["tickets"]) ? body["tickets"] : [];
-    const tickets = rawTickets
-      .filter((row): row is Record<string, unknown> => this.isRecord(row))
-      .map((row) => this.sanitizeTicket(row, companyId, user));
-
-    const saved = await this.prisma.openSalesTicketState.upsert({
-      where: { companyId },
-      create: {
-        companyId,
-        activeTicketId: activeId,
-        tickets: tickets as Prisma.InputJsonValue,
-        updatedByUserId: user.id,
-      },
-      update: {
-        activeTicketId: activeId,
-        tickets: tickets as Prisma.InputJsonValue,
-        updatedByUserId: user.id,
-      },
-    });
-
-    return {
-      companyId,
-      activeId: saved.activeTicketId,
-      tickets,
-      updatedAt: saved.updatedAt.toISOString(),
-      updatedByUserId: saved.updatedByUserId,
-    };
+    // Older apps send a partial local list through PUT. Absence from that list
+    // cannot prove deletion: protect other devices with the same locked merge.
+    // Explicit deletions require timestamped tombstones from an updated app.
+    return this.mergeState(user, dto);
   }
 
   /**

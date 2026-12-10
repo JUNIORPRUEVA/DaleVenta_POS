@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:daleventa_pos/core/auth/token_storage.dart';
+import 'package:daleventa_pos/core/config/uat_identity.dart';
+import 'package:daleventa_pos/core/storage/windows_product_paths.dart';
 import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/errors/operation_error_message.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
@@ -21,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:path/path.dart' as p;
 
 /// Evidencia real en Windows de la reparación de ventas (commit fa34c845c).
 ///
@@ -29,8 +32,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 ///
 ///   flutter test integration_test/sales_outcome_windows_evidence_test.dart \
 ///     -d windows \
+///     --dart-define=FULLPOS_UAT_PROFILE=true \
 ///     --dart-define=API_BASE_URL=http://127.0.0.1:46554 \
-///     --dart-define=SALES_EVIDENCE_DIR=C:\t\evidence-20261208
+///     --dart-define=SALES_EVIDENCE_DIR=<temporary-evidence-directory>
+/// DALEVENTAS_POS_ROOT must point to its isolated storage subdirectory.
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -75,6 +80,16 @@ void main() {
 
   setUpAll(() async {
     expect(Platform.isWindows, isTrue, reason: 'Evidencia exclusiva de Windows');
+    expect(kUatProfile, isTrue,
+        reason: 'La evidencia nativa exige credenciales y caché UAT separadas');
+    expect(UatIdentity.storageKey('accessToken'), isNot('accessToken'));
+    expect(p.isWithin(Directory.systemTemp.absolute.path, evidence.absolute.path),
+        isTrue, reason: 'Las evidencias deben usar un directorio temporal propio');
+    final isolatedRoot = WindowsProductPaths.productRoot();
+    expect(isolatedRoot, isNotNull);
+    expect(p.equals(isolatedRoot!.absolute.path,
+        p.join(evidence.absolute.path, 'storage')), isTrue,
+        reason: 'No se permite abrir la base instalada del usuario');
     expect(
       ['127.0.0.1', '::1', '[::1]'],
       contains(api.host),

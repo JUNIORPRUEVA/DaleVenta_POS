@@ -1,6 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $base = 'http://127.0.0.1:3010'
-$login = Invoke-RestMethod -Uri "$base/auth/login" -Method Post -ContentType 'application/json' -Body (@{identifier='uat.admin@daleventa.local';password='LocalUat!2026'} | ConvertTo-Json)
+if ($env:APP_ENV -ne 'uat' -or $env:UAT_LOCAL_ONLY -ne 'true') {
+  throw 'Este ensayo solo puede ejecutarse con APP_ENV=uat y UAT_LOCAL_ONLY=true.'
+}
+if ([string]::IsNullOrWhiteSpace($env:FULLPOS_LOCAL_HTTP_PASSWORD)) {
+  throw 'Configura la credencial de la cuenta ficticia en FULLPOS_LOCAL_HTTP_PASSWORD; no la escribas en el repositorio.'
+}
+$login = Invoke-RestMethod -Uri "$base/auth/login" -Method Post -ContentType 'application/json' -Body (@{identifier='uat.admin@daleventa.local';password=$env:FULLPOS_LOCAL_HTTP_PASSWORD} | ConvertTo-Json)
 $token = $login.accessToken
 $headers = @{ Authorization = "Bearer $token"; 'x-client-device-id' = 'e2e-device-001'; 'x-client-platform' = 'windows' }
 $session = '55555555-5555-4555-8555-555555555555'

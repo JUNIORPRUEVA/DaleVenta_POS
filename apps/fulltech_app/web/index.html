@@ -651,7 +651,10 @@
         autoReloadingForUpdate = true;
         hideBanner();
 
+        var pageReloaded = false;
         function reloadPage() {
+          if (pageReloaded) return;
+          pageReloaded = true;
           window.location.reload();
         }
 
@@ -660,9 +663,8 @@
         }
 
         if (registration && registration.waiting) {
-          // El service worker que genera Flutter espera un objeto; el formato
-          // de cadena no lo activa y era la causa del bucle.
-          registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+          // Compatibilidad con el worker Flutter anterior. El worker nuevo
+          // se activa por sí solo; no enviamos dos órdenes de activación.
           registration.waiting.postMessage('skipWaiting');
           window.setTimeout(reloadPage, 1500);
           return;

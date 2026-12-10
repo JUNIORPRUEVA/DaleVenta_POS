@@ -1649,9 +1649,8 @@ class VentasRepository {
   }
 
   /// Guarda la evidencia del rechazo definitivo y retira el intento en una sola
-  /// operación. Si el registro de evidencia falla, el intento se retira igual:
-  /// el rechazo del servidor ya demostró que no hubo venta y la caja no puede
-  /// quedarse bloqueada por un problema de auditoría local.
+  /// operación. Si el registro de evidencia falla, conserva el intento original
+  /// para revisión: nunca se borra por separado de su evidencia.
   Future<void> _recordDefinitiveRejection({
     required String attemptId,
     required String requestId,
@@ -1687,7 +1686,8 @@ class VentasRepository {
         stackTrace: stackTrace,
       );
     }
-    await _offlineStore.removePendingAction(attemptId);
+    TraceLog.log('sales',
+        'rechazo.definitivo.conservado attempt=$attemptId code=$code');
   }
 
   bool _shouldQueueNetworkFailure(DioException error) {

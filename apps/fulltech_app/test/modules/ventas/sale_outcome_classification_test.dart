@@ -120,6 +120,20 @@ void main() {
   });
 
   group('sin evidencia suficiente: se conserva y se verifica', () {
+    test('a transport failure overrides a purported definitive business code', () {
+      for (final status in <int?>[null, 500, 502, 503, 408, 429]) {
+        expect(classify(status, {'code': 'INSUFFICIENT_WAREHOUSE_STOCK'}),
+            SaleOutcomeClass.uncertain);
+      }
+    });
+
+    test('contradictory codes are uncertain even on HTTP 400', () {
+      expect(classify(400, {
+        'code': 'CASH_SESSION_STALE',
+        'errorCode': 'IDEMPOTENCY_PAYLOAD_MISMATCH',
+      }), SaleOutcomeClass.uncertain);
+    });
+
     test('5xx, 408 y 429 pueden haber procesado la venta', () {
       for (final status in const [500, 502, 503, 504, 408, 429]) {
         expect(

@@ -152,6 +152,37 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
     };
   }
 
+  it("synchronizes two devices without legacy PUT loss and isolates another company", async () => {
+    const a = await registerTenant("ticket-sync-a");
+    const b = await registerTenant("ticket-sync-b");
+    const stamp = new Date().toISOString();
+    const ticket = (id: string) => ({ id, title: id, companyId: a.companyId,
+      createdAt: stamp, updatedAt: stamp, items: [{ productId: "fixture", qty: 1 }] });
+    const send = (method: "patch" | "put", token: string, tickets: unknown[]) =>
+      http()[method]("/sales/open-tickets").auth(token, { type: "bearer" })
+        .send({ tickets }).expect(200);
+    await Promise.all([
+      send("patch", a.token, [ticket("device-a")]),
+      send("patch", a.token, [ticket("device-b")]),
+    ]);
+    const legacy = await send("put", a.token, []);
+    expect(legacy.body.tickets.map((t: { id: string }) => t.id).sort())
+      .toEqual(["device-a", "device-b"]);
+    const read = await http().get("/sales/open-tickets")
+      .auth(a.token, { type: "bearer" }).expect(200);
+    expect(read.body.companyId).toBe(a.companyId);
+    expect(read.body.tickets).toHaveLength(2);
+    const other = await http().get("/sales/open-tickets")
+      .auth(b.token, { type: "bearer" }).expect(200);
+    expect(other.body.tickets).toEqual([]);
+    const deletedAt = new Date(Date.now() + 1000).toISOString();
+    await send("patch", a.token, [{ id: "device-a", deletedAt, updatedAt: deletedAt }]);
+    const stale = await send("put", a.token, [ticket("device-a")]);
+    expect(stale.body.tickets.find((t: { id: string }) => t.id === "device-a").deletedAt)
+      .toBe(deletedAt);
+    expect(await prisma.sale.count({ where: { companyId: a.companyId } })).toBe(0);
+  });
+
   /** Login real por HTTP: prueba que el backend nuevo autentica igual que antes. */
   async function login(email: string) {
     const res = await http()

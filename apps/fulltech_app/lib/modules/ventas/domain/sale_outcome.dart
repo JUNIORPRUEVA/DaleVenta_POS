@@ -150,16 +150,24 @@ SaleOutcomeClass classifySaleHttpFailure({
     return SaleOutcomeClass.conflict;
   }
 
-  if (code != null && definitiveSaleRejectionCodes.contains(code)) {
-    return SaleOutcomeClass.definitivelyRejected;
+  // Transport failure cannot establish a definitive rejection, even if an
+  // intermediary included a stale business code in its response body.
+  if (statusCode == null ||
+      statusCode >= 500 ||
+      statusCode == 408 ||
+      statusCode == 429) {
+    return SaleOutcomeClass.uncertain;
   }
 
-  if (statusCode == null) return SaleOutcomeClass.uncertain;
-
-  // 5xx, 408 y 429: el servidor pudo haber procesado la operación, o el
-  // cliente puede reintentar más tarde. Nunca se libera por estos estados.
-  if (statusCode >= 500 || statusCode == 408 || statusCode == 429) {
+  Object? data = responseData;
+  if (data is String) data = _tryDecodeJsonMap(data);
+  if (data is Map && data['code'] != null && data['errorCode'] != null &&
+      code == null) {
     return SaleOutcomeClass.uncertain;
+  }
+
+  if (code != null && definitiveSaleRejectionCodes.contains(code)) {
+    return SaleOutcomeClass.definitivelyRejected;
   }
 
   if (definitiveSaleRejectionStatuses.contains(statusCode)) {
