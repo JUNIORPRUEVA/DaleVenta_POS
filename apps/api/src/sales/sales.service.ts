@@ -257,9 +257,11 @@ export class SalesService {
     sourceProductId?: string | null;
     productName?: string | null;
     productNameSnapshot?: string | null;
+    manualItemType?: string | null;
+    itemTypeSnapshot?: string | null;
     qty: unknown;
     priceSoldUnit: unknown;
-  }) {
+  }, includeManualClassification = false) {
     const productId = item.productId?.trim() || null;
     const sourceProductId = item.sourceProductId?.trim() || null;
     const productName =
@@ -276,6 +278,8 @@ export class SalesService {
       productKey,
       qty: this.decimalSignature(item.qty, 6),
       priceSoldUnit: this.decimalSignature(item.priceSoldUnit, 2),
+      ...(includeManualClassification ? { manualItemType: productId || sourceProductId
+        ? null : item.manualItemType ?? item.itemTypeSnapshot ?? null } : {}),
     });
   }
 
@@ -287,12 +291,15 @@ export class SalesService {
       paymentMethod?: string | null;
       totalSold?: unknown;
       fiscalVoucherType?: string | null;
+      fiscalCustomerTaxId?: string | null;
+      fiscalCustomerName?: string | null;
       posTicketId?: string | null;
       items?: Array<{
         productId?: string | null;
         productSource?: ProductSource | string | null;
         sourceProductId?: string | null;
         productNameSnapshot?: string | null;
+        itemTypeSnapshot?: string | null;
         qty: unknown;
         priceSoldUnit: unknown;
       }>;
@@ -308,6 +315,16 @@ export class SalesService {
     const requestedCashSessionId = dto.originCashSessionId?.trim() || null;
     const requestedPaymentMethod = dto.paymentMethod?.trim() || "cash";
     const requestedVoucherType = dto.fiscalVoucherType?.trim() || null;
+    const requestedTaxId = dto.fiscalCustomerTaxId?.replace(/\D/g, "") || null;
+    const requestedFiscalName = dto.fiscalCustomerName?.trim() || null;
+    // A selected customer's snapshot overrides the optional free-form fiscal
+    // fields at creation. Replays must keep that same source of truth too.
+    if (!existing.customerId && requestedTaxId && requestedTaxId !== existing.fiscalCustomerTaxId?.replace(/\D/g, "")) {
+      mismatches.push("fiscalCustomerTaxId");
+    }
+    if (!existing.customerId && requestedFiscalName && requestedFiscalName !== existing.fiscalCustomerName?.trim()) {
+      mismatches.push("fiscalCustomerName");
+    }
 
     if (requestedCustomerId && existing.customerId !== requestedCustomerId) {
       mismatches.push("customerId");
@@ -344,11 +361,13 @@ export class SalesService {
     if (existingItems.length !== dto.items.length) {
       mismatches.push("items.length");
     } else {
+      const includeManualClassification = dto.items.some(item =>
+        !item.productId && !item.sourceProductId && Boolean(item.manualItemType));
       const existingSignatures = existingItems
-        .map((item) => this.saleItemReplaySignature(item))
+        .map((item) => this.saleItemReplaySignature(item, includeManualClassification))
         .sort();
       const requestedSignatures = dto.items
-        .map((item) => this.saleItemReplaySignature(item))
+        .map((item) => this.saleItemReplaySignature(item, includeManualClassification))
         .sort();
       for (let index = 0; index < requestedSignatures.length; index += 1) {
         if (requestedSignatures[index] !== existingSignatures[index]) {
@@ -1588,10 +1607,7 @@ export class SalesService {
         include: this.saleInclude(),
       });
       if (existingFromQuotation) {
-        if (dto.fiscalVoucherType?.trim() &&
-            dto.fiscalVoucherType.trim().toUpperCase() !== existingFromQuotation.fiscalVoucherType) {
-          throw new ConflictException("SALE_FISCAL_INTENT_MISMATCH");
-        }
+        this.assertIdempotentSaleReplayMatches(existingFromQuotation, dto);
         return existingFromQuotation;
       }
     }

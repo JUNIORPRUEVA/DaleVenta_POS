@@ -414,6 +414,57 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(1);
     expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: "E31" } })).nextNumber).toBe(2);
   });
+  it.each([false, true])("keeps buyer identity and manual classification immutable on replay (quotation=%s)", async fromQuotation => {
+    const f = await fixture();
+    const quotation = fromQuotation ? await db.cotizacion.create({ data: {
+      companyId: f.companyId, createdByUserId: f.user.id, customerName: "Synthetic buyer",
+      customerPhone: "", subtotal: 100, itbisAmount: 18, total: 118,
+      fiscalTaxEnabled: true, fiscalPriceMode: "TAX_ADDED", taxableBase: 100, taxAmount: 18,
+      items: { create: { productNameSnapshot: "Synthetic manual", qty: 1, unitPrice: 100,
+        originalUnitPriceSnapshot: 100, costUnitSnapshot: 0, lineTotal: 118,
+        grossAmount: 100, taxableBase: 100, taxRate: 0.18, taxAmount: 18, taxPriceMode: "TAX_ADDED" } },
+    } }) : null;
+    const dto = { ...f.dto, posTicketId: randomUUID(),
+      ...(quotation ? { sourceQuotationId: quotation.id } : {}),
+      items: [{ productName: "Synthetic manual", qty: 1, priceSoldUnit: 100,
+        costUnitSnapshot: 0, manualItemType: "PRODUCT" as const }] };
+    const first = await sales.create(f.user, dto);
+    const replayDto = quotation ? { ...dto, clientRequestId: randomUUID() } : dto;
+    for (const changed of [
+      { ...replayDto, fiscalCustomerTaxId: "131000000" },
+      { ...replayDto, fiscalCustomerName: "Different synthetic buyer" },
+      { ...replayDto, items: [{ ...dto.items[0], manualItemType: "SERVICE" as const }] },
+    ]) {
+      await expect(sales.create(f.user, changed)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: "IDEMPOTENCY_PAYLOAD_MISMATCH" }),
+      });
+    }
+    expect((await sales.create(f.user, replayDto)).id).toBe(first.id);
+    const { fiscalCustomerTaxId, fiscalCustomerName, ...legacy } = replayDto;
+    const { manualItemType, ...legacyItem } = dto.items[0];
+    expect((await sales.create(f.user, { ...legacy, items: [legacyItem] })).id).toBe(first.id);
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId, action: "ALLOCATED" } })).toBe(1);
+    expect(await db.inventoryMovement.count({ where: { companyId: f.companyId } })).toBe(0);
+  });
+  it("keeps a linked customer's historical fiscal snapshot on an identical legacy replay", async () => {
+    const f = await fixture();
+    const customer = await db.client.create({ data: { companyId: f.companyId, ownerId: f.user.id,
+      nombre: "Stored synthetic customer", telefono: "", taxId: "131000000" } });
+    const dto = { ...f.dto, customerId: customer.id, fiscalCustomerName: "Ignored free-form name" };
+    const first = await sales.create(f.user, dto);
+    expect(first.fiscalCustomerTaxId).toBe("131000000");
+    expect(first.fiscalCustomerName).toBe("Stored synthetic customer");
+    await db.client.update({ where: { id: customer.id, companyId: f.companyId },
+      data: { nombre: "Later synthetic name", taxId: "132000000" } });
+    const replay = await sales.create(f.user, dto);
+    expect(replay.id).toBe(first.id);
+    expect(replay.fiscalCustomerTaxId).toBe("131000000");
+    expect(replay.fiscalCustomerName).toBe("Stored synthetic customer");
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(1);
+  });
   it("two terminals selling the last unit: exactly one sale, no negative stock", async () => {
     const f = await fixture();
     await db.product.update({ where: { id: f.product.id }, data: { stock: 1 } });

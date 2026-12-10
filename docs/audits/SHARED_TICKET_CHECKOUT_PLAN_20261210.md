@@ -1,5 +1,76 @@
 # Cobro único de tickets compartidos — fase local autorizada
 
+## Auditoría final antes de PR — nuevo encargo del propietario
+
+El dueño pidió una verificación adicional y detenerse antes del PR. Base local
+`8c4a546cf`, árbol inicialmente limpio. Se conservan publicación y producción
+sin cambios. La revisión debe cerrar también la ejecución Flutter completa
+después de actualizar las dos comprobaciones estructurales antiguas.
+
+Se reprodujo en PostgreSQL propio que un replay directo con otro RNC del comprador
+devolvía la venta original sin advertir la divergencia. La inspección identificó
+además que la devolución por cotización omitía ese comparador. No duplicaba la
+venta, pero podía dar una confirmación engañosa.
+Se añaden pruebas de RNC, nombre fiscal y PRODUCT/SERVICE distintos. Plan
+mínimo: ampliar el comparador existente solo para campos aportados, reutilizarlo
+en la devolución de una venta ya originada desde cotización y mantener el
+replay coincidente/antiguo sin campos nuevos. No cambiar históricos ni importar
+otro modelo, guardar otra venta, consumir más secuencias o ejecutar migraciones.
+
+### Resultado adicional y evidencia final del 10/12/2026
+
+Se amplió el comparador de reintentos, sin cambiar ventas existentes. Cuando se
+aporta otro RNC/nombre fiscal o clasificación manual, devuelve conflicto en vez
+de confirmar silenciosamente el documento original. La ruta por cotización
+reutiliza el mismo control. La prueba por cotización usa otro `clientRequestId`
+para alcanzar esa ruta, además de probar la ruta directa por identidad.
+
+Se conserva el replay antiguo sin los campos nuevos. Si se seleccionó un
+cliente, se conserva su snapshot histórico, que tiene prioridad sobre los campos
+fiscales libres: cambiar después la ficha no modifica ni bloquea la recuperación
+idéntica de su factura. No se reserva otro número ni se crea otra venta.
+
+| Comprobación repetida sobre el árbol revisado | Resultado real |
+| --- | --- |
+| `npm run api:build` | PASS |
+| `npm --workspace apps/api test` | 3290 PASS; 652 omitidas por la selección/condiciones de esas suites |
+| `python .uat/local_pg_validation.py` | 41 PASS en las dos suites PostgreSQL y 46 PASS en las tres suites HTTP fiscales |
+| `python .uat/ticket_checkout_probe.py` | API HTTP real local: 201/409 concurrentes, una venta, un descuento de stock, cierre atómico, replay original y rechazo 400 al cliente obsoleto |
+| `flutter test --no-pub --concurrency=1` | 3203 PASS, 12 omitidas, cero fallos; 11 min 57 s |
+| `flutter analyze --no-pub` | PASS, sin incidencias; 60.5 s |
+| `python .uat/local_pg_validation.py --schema-only` | Prisma validate PASS con el entorno del contenedor propio |
+| `node scripts/release/sync_api_docker_lock.mjs --check` | PASS, 756 paquetes |
+
+Las 41 pruebas PostgreSQL se ejecutaron explícitamente con su habilitación local;
+no se presentan las 652 omisiones generales como pruebas ejecutadas. Los casos
+incluyen RD$23,000/RD$23,300 E31, PRODUCT/SERVICE, reversión completa ante rechazo,
+reintento, cobro único entre usuarios/equipos y separación por empresa. Las
+pruebas Flutter de respuestas fallidas usan HTTP simulado y SQLite real; las de
+PostgreSQL y el probe usan la base y API locales reales. Ninguna prueba de esta
+revisión acredita aceptación externa de DGII.
+
+Incidencias del ensayo conservadas: el primer `prisma validate` aislado no tenía
+`DATABASE_URL`; se repitió correctamente con el entorno privado del contenedor
+propio. Un fixture inicial de cotización carecía de partidas; se corrigió el
+fixture, sin relajar validaciones productivas. La ejecución Flutter completa ya
+revalida en verde los dos controles estructurales corregidos previamente.
+
+Logs locales: `C:/t/fp-prepr-api-build.log`, `C:/t/fp-prepr-full-api.log`,
+`C:/t/fp-prepr-full-flutter.log`, `C:/t/fp-prepr-analyze.log`, `.uat/local-pg-atomic.log`,
+`.uat/local-fiscal-http.log` y `.uat/ticket-checkout-result.json`. Los lanzadores
+de `.uat` son locales ignorados y verifican la etiqueta del PostgreSQL propio;
+no son una herramienta autorizada para producción ni contienen credenciales
+publicadas en Git.
+
+Se mantiene la detención antes del PR: sin push, actualización del PR, merge,
+deploy, migración productiva ni manipulación de pendientes o facturas reales.
+La publicación futura sigue necesitando CI sobre el nuevo candidato, revisión
+de la migración aditiva y coordinación de clientes actualizados. No se convierte
+una venta Normal histórica a fiscal ni se repite un cobro todavía incierto.
+
+Estado de esta fase: **GO de validación local**; **NO-GO de publicación o deploy**
+hasta completar los controles del candidato y la aprobación correspondiente.
+
 ## Evidencia y autorización
 
 La prueba `python .uat/ticket_checkout_probe.py` usó API/Nest y PostgreSQL propios,
