@@ -122,6 +122,7 @@ lógicos no equivalen a usar tres dispositivos físicos.
 | Pantalla de recuperación, tras corregir el contador duplicado | 8 PASS, incluidas anchuras 320/390/1280 |
 | Flutter→HTTP→Nest→PostgreSQL, sincronización automática real | 2 PASS |
 | Windows nativo con API local y perfil temporal | 2 PASS tras el contador; capturas inspeccionadas. Consulta real de conciliación comprobada y rechazo sin intento residual |
+| Updater en motor Windows con dos servidores HTTP loopback | 1 PASS: recupera tras rechazo de conexión/503, solo GET, sin credenciales ni lanzamiento del instalador |
 | `flutter build web --release --no-pub` contra API loopback | PASS tras el contador, 71.2 s |
 | Análisis Flutter posterior | PASS sin incidencias tras corregir un aviso de documentación del test nativo |
 | Web: `npm test`, `npm run check`, `npm run build` | 27 PASS; Astro sin errores ni avisos; build PASS |
@@ -136,6 +137,12 @@ el nombre UAT mientras CMake había generado el normal. Se repitió usando
 `FULLPOS_WINDOWS_CHANNEL=uat-mayoreo` y almacenamiento temporal separado: 2 PASS.
 No se cambió CMake ni la identidad productiva para ocultar el fallo.
 
+La aceptación adicional del updater agotó inicialmente dos minutos esperando
+un frame (`!_expectingFrame`). Su sondeo de red se pasó a `tester.runAsync` con
+esperas reales, conservando todas las aserciones y el límite de reintentos. La
+repetición nativa pasó en 10 s y el análisis posterior no encontró incidencias.
+No se modificó el actualizador para superar este problema del banco de pruebas.
+
 El PR inicial #70 contiene los commits históricos. GitGuardian detectó siete
 apariciones (tres incidentes) en scripts y fixtures locales de Copilot: contraseñas
 de pruebas presentes en commits anteriores, aunque las de los scripts ya se
@@ -148,6 +155,10 @@ desde `production-main`, con el árbol completo de esta revisión en un commit
 nuevo. La rama original, los commits y sus fuentes se conservan: no se reescribe
 historia ni se hace force-push. Se comprueba igualdad de árboles antes de publicar.
 El PR inicial se sustituye para que el propietario no mezcle dos candidatos.
+PR vigente: https://github.com/JUNIORPRUEVA/DaleVenta_POS/pull/71.
+Las dos pruebas de autosync y las dos nativas de recuperación también pasaron
+de nuevo con las credenciales aleatorias. Un import duplicado introducido al
+preparar ese fixture fue detectado por el análisis, retirado y revalidado.
 Las actualizaciones de resultados y controles del HEAD final se publican en la
 descripción del PR vigente; este documento conserva el checkpoint local.
 

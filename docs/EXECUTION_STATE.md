@@ -28,6 +28,13 @@ limpia `integration/fullpos-recovery-clean-20261210` con el mismo árbol auditad
 conservando la rama/historia original. No hacer force-push ni omitir GitGuardian.
 El PR vigente y sus controles son la referencia final. No unir también #68:
 sus funcionalidades ya están incluidas en esta integración.
+PR vigente #71, rama `integration/fullpos-recovery-clean-20261210`, worktree
+`C:/t/fp-final-clean-20261210`. Se verifica igualdad exacta del árbol contra la
+rama de revisión antes de cada publicación. GitGuardian pasó en la rama limpia.
+Con claves aleatorias: autosync 2 PASS, recuperación Windows 2 PASS. Updater
+nativo adicional 1 PASS tras reparar su espera de frames; análisis final sin
+incidencias. Los controles del HEAD final siguen siendo obligatorios: consultar
+el PR, no elevar a GO productivo solo por este checkpoint local.
 
 Detalle y límites: `docs/audits/FULLPOS_INTEGRATION_REVIEW_20261210.md`.
 Inventario: `docs/audits/FULLPOS_WORKTREE_INVENTORY_20261210.md`.
