@@ -1,6 +1,7 @@
 import {
   buildEntitlements,
   isFeatureIncluded,
+  ecfQuotaMonth,
 } from './license-entitlements.service';
 
 const now = new Date('2026-11-16T12:00:00.000Z');
@@ -43,6 +44,18 @@ const pro = {
 };
 
 describe('buildEntitlements', () => {
+  it('usa el mes calendario de RD, también antes de medianoche UTC−4', () => {
+    expect(ecfQuotaMonth(new Date('2027-01-01T03:59:59Z'))).toEqual({
+      from: new Date('2026-12-01T04:00:00Z'), until: new Date('2027-01-01T04:00:00Z') });
+    expect(ecfQuotaMonth(new Date('2027-01-01T04:00:00Z'))).toEqual({
+      from: new Date('2027-01-01T04:00:00Z'), until: new Date('2027-02-01T04:00:00Z') });
+  });
+  it('un código de catálogo desconocido no recibe acceso de empresa antigua', () => {
+    const result = buildEntitlements(company, null, null, now);
+    expect(result.source).toBe('invalid');
+    expect(isFeatureIncluded(result, 'ecf')).toBe(false);
+    expect(result.multiWarehouse).toBe(false);
+  });
   it('Básico no incluye e-CF, impuestos ni mayoreo', () => {
     const result = buildEntitlements(company, basico, null, now);
     expect(result.maxWarehouses).toBe(1);
@@ -86,6 +99,7 @@ describe('buildEntitlements', () => {
     expect(result.maxProducts).toBe(300);
     expect(result.maxWarehouses).toBe(3);
     expect(result.features.ecf).toBe(true);
+    expect(result.features.taxes).toBe(true);
     expect(result.overrideApplied).toBe(true);
   });
 

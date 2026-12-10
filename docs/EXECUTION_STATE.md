@@ -1,5 +1,41 @@
 # Execution State
 
+## Revisión e integración local de recuperación, fiscal y tickets — 2026-12-10
+
+Worktree propio `C:/t/fp-final-review-20261210`, rama
+`integration/fullpos-recovery-review-20261210`, base remota `8cc2b2e32`.
+Se conservan PR #69, PR #68 y el candidato Copilot `ef5b7a3f9` mediante merges
+locales. Inventario de 135 worktrees (68 con modificaciones), sin borrar ni
+sobrescribir las fuentes. El propietario confirmó que los otros chats terminaron.
+
+Se corrigieron PUT antiguo destructivo, eliminación del último ticket, códigos
+de rechazo contradictorios/5xx, borrado de intento sin evidencia, duplicación de
+activación/recarga PWA y aislamiento obligatorio del test nativo Windows.
+Backend compilado; suite general 3281 PASS / 639 omitidas; PostgreSQL fiscal 27
+PASS (incluye ocho primeros guardados concurrentes); HTTP fiscal/tickets 46 PASS;
+web 27 PASS, proxy updater Docker 1 PASS y build Astro sin errores.
+Flutter general inicial: 3180 PASS, 12 omitidas y 9 fallos. Se corrigió el
+editor vacío y la repetición de seis archivos afectados/colindantes pasó 82
+pruebas. No se desactivaron las regresiones. La ejecución Flutter→HTTP→PostgreSQL
+se repitió sola tras la colisión inicial de DLL y pasó 2 pruebas de autosync.
+Windows nativo pasó 2 pruebas y se inspeccionaron capturas; web compiló. La
+captura detectó además un contador duplicado (un intento sumado otra vez como
+cola): corregido, ocho regresiones UI PASS. Se repite Windows/análisis/web tras
+ese ajuste; no emitir GO productivo con controles aún pendientes.
+El PR inicial #70 detectó contraseñas de fixtures locales en su historia.
+Se retiran los patrones de las pruebas (claves aleatorias) y se prepara rama
+limpia `integration/fullpos-recovery-clean-20261210` con el mismo árbol auditado,
+conservando la rama/historia original. No hacer force-push ni omitir GitGuardian.
+El PR vigente y sus controles son la referencia final. No unir también #68:
+sus funcionalidades ya están incluidas en esta integración.
+
+Detalle y límites: `docs/audits/FULLPOS_INTEGRATION_REVIEW_20261210.md`.
+Inventario: `docs/audits/FULLPOS_WORKTREE_INVENTORY_20261210.md`.
+La señal realtime de nuevas versiones se investigó y documentó; no está
+implementada. El caso de LANOTABAR quedó aplazado por el propietario.
+No hay merge productivo, despliegue, reinicio, migración compartida ni escritura
+en empresas reales. NO-GO productivo mientras falte validación/aceptación.
+
 ## Publicación autorizada como PR borrador — 2026-11-23
 
 El propietario pide incluir el trabajo FullPOS pendiente y separar CRM en su PR.

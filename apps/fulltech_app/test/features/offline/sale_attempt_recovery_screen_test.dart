@@ -362,6 +362,8 @@ void main() {
     );
 
     await mount(tester, reconciler);
+    expect(find.text('1 requieren atención'), findsOneWidget);
+    expect(find.text('2 requieren atención'), findsNothing);
     await tapAndSettle(tester, 'Verificar ahora');
     expect(find.text('Resultado de la verificación'), findsOneWidget);
     expect(

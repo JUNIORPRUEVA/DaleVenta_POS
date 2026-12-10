@@ -551,6 +551,8 @@
       var installDismissWindowMs = 3 * 24 * 60 * 60 * 1000;
       var iosDismissWindowMs = 3 * 24 * 60 * 60 * 1000;
       var updateDismissWindowMs = 6 * 60 * 60 * 1000;
+      var autoUpdateReloadKey = storageKeyPrefix + 'auto-update-reload-at';
+      var autoUpdateReloadWindowMs = 2 * 60 * 1000;
       var deferredInstallPrompt = null;
       var activeVariant = null;
       var updatePending = false;
@@ -594,6 +596,10 @@
         return ts > 0 && Date.now() - ts < windowMs;
       }
 
+      function wasRecentlyReloadedForUpdate() {
+        return wasRecentlyDismissed(autoUpdateReloadKey, autoUpdateReloadWindowMs);
+      }
+
       function isStandalone() {
         return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
       }
@@ -623,7 +629,7 @@
           .catch(function () {});
       }
 
-      function applyUpdateNow(registration) {
+      function applyUpdateNow(registration, userInitiated) {
         if (autoReloadingForUpdate) return;
         // main() consumes the one-use access ticket before the first frame.
         // Reloading or clearing runtime caches here could interrupt that save.
@@ -631,10 +637,24 @@
           pendingUpdateRegistration = registration;
           return;
         }
+        // Un trabajador en espera que no activa dejaba la PWA recargando sin fin
+        // (y borrando la caché en cada vuelta). Se permite UNA recarga automática
+        // por ventana de tiempo; si vuelve a aparecer, se ofrece el aviso al
+        // usuario en lugar de recargar otra vez.
+        if (!userInitiated) {
+          if (wasRecentlyReloadedForUpdate()) {
+            updatePending = true;
+            return;
+          }
+          writeTimestamp(autoUpdateReloadKey);
+        }
         autoReloadingForUpdate = true;
         hideBanner();
 
+        var pageReloaded = false;
         function reloadPage() {
+          if (pageReloaded) return;
+          pageReloaded = true;
           window.location.reload();
         }
 
@@ -643,12 +663,18 @@
         }
 
         if (registration && registration.waiting) {
+          // Compatibilidad con el worker Flutter anterior. El worker nuevo
+          // se activa por sí solo; no enviamos dos órdenes de activación.
           registration.waiting.postMessage('skipWaiting');
-          clearRuntimeCaches().finally(function () { window.setTimeout(reloadPage, 1500); });
+          window.setTimeout(reloadPage, 1500);
           return;
         }
 
-        clearRuntimeCaches().finally(reloadPage);
+        if (userInitiated) {
+          clearRuntimeCaches().finally(reloadPage);
+          return;
+        }
+        reloadPage();
       }
 
       function showVariant(variant) {
@@ -721,7 +747,7 @@
       primaryButton.addEventListener('click', function () {
         if (activeVariant === 'update') {
           window.navigator.serviceWorker.getRegistration().then(function (registration) {
-            applyUpdateNow(registration);
+            applyUpdateNow(registration, true);
           }).catch(function () {
             hideBanner();
             window.location.reload();

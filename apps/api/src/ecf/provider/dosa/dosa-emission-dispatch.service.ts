@@ -1,4 +1,5 @@
 import { ConflictException, Injectable } from "@nestjs/common";
+import { LicenseEntitlementsService } from "../../../license/plans/license-entitlements.service";
 import { requireTenant, type TenantUser } from "../../../auth/tenant-context";
 import { PrismaService } from "../../../prisma/prisma.service";
 import { EcfEmissionService } from "../../documents/ecf-emission.service";
@@ -248,12 +249,15 @@ export class DosaEmissionDispatchService {
         fingerprint: fingerprint(outboundBody),
         recoverPersisted,
         assertClaimOwner: (tx, attemptId) => assertDosaClaimOwner(tx, companyId, documentId, attemptId),
-        onClaim: (tx, claim) => claimPersistedDosaRequest(tx, user, documentId, claim.attemptId, claim.recovering, {
+        onClaim: async (tx, claim) => {
+          if (!claim.recovering) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'ecf', tx);
+          return claimPersistedDosaRequest(tx, user, documentId, claim.attemptId, claim.recovering, {
           bodyHash: frozen.bodyHash, pathHash: frozen.pathHash, requestHash: frozen.requestHash,
           ...{ destinationHash: authorized.client.persistedDispatchIdentity().destinationHash },
           credentialFingerprint: authorized.credentialFingerprint, documentFingerprint: claim.documentFingerprint,
           requestFingerprint: fingerprint(outboundBody), environment: expectedEnvironment,
-        }, authorized.client.persistedDispatchIdentity().leaseMs),
+        }, authorized.client.persistedDispatchIdentity().leaseMs);
+        },
         afterEvidence: async evidence => {
           confirmedFiscalOutcome = await recordDosaConfirmedOutcome(this.prisma, user, documentId, evidence);
         },

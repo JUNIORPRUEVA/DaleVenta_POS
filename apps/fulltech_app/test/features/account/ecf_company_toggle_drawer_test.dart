@@ -11,6 +11,7 @@ import 'package:daleventa_pos/core/auth/auth_repository.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
+import 'package:daleventa_pos/core/license/license_repository.dart';
 import 'package:daleventa_pos/core/printing/unified_ticket_printer.dart';
 import 'package:daleventa_pos/core/routing/routes.dart';
 import 'package:daleventa_pos/core/widgets/app_drawer.dart';
@@ -325,6 +326,7 @@ Future<_Harness> _pumpSettings(
   WidgetTester tester, {
   required _EcfBackendState backend,
   String? role = 'ADMIN',
+  bool ecfIncluded = true,
   Size viewport = const Size(430, 1600),
 }) async {
   SharedPreferences.setMockInitialValues({});
@@ -338,6 +340,15 @@ Future<_Harness> _pumpSettings(
 
   final container = ProviderContainer(
     overrides: [
+      effectiveLicenseFeaturesProvider.overrideWith(
+        (ref, id) async => {
+          'ecf': ecfIncluded,
+          'taxes': ecfIncluded,
+          'uom': true,
+          'wholesale': ecfIncluded,
+          'multiWarehouse': ecfIncluded,
+        },
+      ),
       authStateProvider.overrideWith(
         (ref) => _FixedAuthController(
           ref,
@@ -435,10 +446,15 @@ Future<void> _closeDrawer(WidgetTester tester) async {
 /// se relaja: sigue exigiendo el `Switch` de ESA fila concreta.
 Finder _ecfSwitch() {
   final label = find.byWidgetPredicate(
-    (widget) => widget is Text && widget.data == 'Activar módulo de facturación electrónica',
+    (widget) =>
+        widget is Text &&
+        widget.data == 'Activar módulo de facturación electrónica',
   );
   final row = find.ancestor(of: label, matching: find.byType(Row));
-  return find.descendant(of: row.first, matching: find.byType(CompactSquareSwitch));
+  return find.descendant(
+    of: row.first,
+    matching: find.byType(CompactSquareSwitch),
+  );
 }
 
 Finder _drawerText(String text) =>
@@ -489,7 +505,10 @@ Future<void> _turnEcfOff(WidgetTester tester, {bool confirm = true}) async {
   await _settleToggle(tester);
 }
 
-_EcfBackendState _backendWith({bool companyA = false, bool pilotEligible = false}) => _EcfBackendState(
+_EcfBackendState _backendWith({
+  bool companyA = false,
+  bool pilotEligible = false,
+}) => _EcfBackendState(
   enabledByCompany: <String, bool>{'company-a': companyA, 'company-b': false},
   pilotEligible: pilotEligible,
 );
@@ -498,14 +517,18 @@ _EcfBackendState _backendWith({bool companyA = false, bool pilotEligible = false
 Finder _allowSwitch() {
   final label = find.text('Vender sin comprobante');
   final row = find.ancestor(of: label, matching: find.byType(Row));
-  return find.descendant(of: row.first, matching: find.byType(CompactSquareSwitch));
+  return find.descendant(
+    of: row.first,
+    matching: find.byType(CompactSquareSwitch),
+  );
 }
 
 Future<void> _captureQa(WidgetTester tester, String name) async {
   final output = Platform.environment['FULLPOS_QA_OUTPUT'];
   if (output == null) return;
   await tester.pumpAndSettle();
-  final boundary = _qaBoundaryKey.currentContext!.findRenderObject() as _QaRenderBoundary;
+  final boundary =
+      _qaBoundaryKey.currentContext!.findRenderObject() as _QaRenderBoundary;
   await tester.runAsync(() async {
     final image = await boundary.toImage(pixelRatio: 1);
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -513,31 +536,56 @@ Future<void> _captureQa(WidgetTester tester, String name) async {
     await File('$output/$name.png').writeAsBytes(bytes!.buffer.asUint8List());
     image.dispose();
     if (name.startsWith('empresa-') && !name.endsWith('confirmacion')) {
-      final panel = find.ancestor(
-        of: find.text(_ecfSectionTitle),
-        matching: find.byType(Material),
-      ).first;
+      final panel = find
+          .ancestor(
+            of: find.text(_ecfSectionTitle),
+            matching: find.byType(Material),
+          )
+          .first;
       final detail = await boundary.captureRegion(tester.getRect(panel));
-      final detailBytes = await detail.toByteData(format: ui.ImageByteFormat.png);
-      await File('$output/$name-panel.png').writeAsBytes(detailBytes!.buffer.asUint8List());
+      final detailBytes = await detail.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      await File(
+        '$output/$name-panel.png',
+      ).writeAsBytes(detailBytes!.buffer.asUint8List());
       detail.dispose();
     }
   });
 }
 
 void main() {
+  testWidgets('un plan sin e-CF no permite activar el módulo desde Empresa', (
+    tester,
+  ) async {
+    final backend = _backendWith();
+    await _pumpSettings(tester, backend: backend, ecfIncluded: false);
+    expect(find.text('Tu plan no incluye esta función.'), findsOneWidget);
+    expect(tester.widget<CompactSquareSwitch>(_ecfSwitch()).onChanged, isNull);
+    expect(backend.patchCalls, isEmpty);
+    await _captureQa(tester, 'empresa-plan-sin-ecf');
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     final manrope = FontLoader('Manrope');
     for (final weight in ['Regular', 'Medium', 'SemiBold', 'Bold']) {
-      manrope.addFont(rootBundle.load('assets/fonts/manrope/Manrope-$weight.ttf'));
+      manrope.addFont(
+        rootBundle.load('assets/fonts/manrope/Manrope-$weight.ttf'),
+      );
     }
     await manrope.load();
-    await (FontLoader('MaterialIcons')
-      ..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    await (FontLoader(
+      'MaterialIcons',
+    )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
-  for (final size in [const Size(390, 844), const Size(834, 1112), const Size(1264, 681)]) {
-    testWidgets('configuración fiscal adaptable ${size.width}x${size.height}', (tester) async {
+  for (final size in [
+    const Size(390, 844),
+    const Size(834, 1112),
+    const Size(1264, 681),
+  ]) {
+    testWidgets('configuración fiscal adaptable ${size.width}x${size.height}', (
+      tester,
+    ) async {
       final backend = _backendWith();
       await _pumpSettings(tester, backend: backend, viewport: size);
       await tester.ensureVisible(find.text(_ecfSectionTitle));
@@ -772,16 +820,19 @@ void main() {
       expect(tester.widget<CompactSquareSwitch>(_ecfSwitch()).value, isFalse);
     });
 
-    testWidgets('el módulo apagado conserva el control independiente del ITBIS', (tester) async {
-      await _pumpSettings(tester, backend: _backendWith());
-      expect(find.text(_ecfPrepareLabel), findsNothing);
-      expect(find.text('Utilizar impuestos'), findsNothing);
-      expect(find.text('Utilizar ITBIS'), findsOneWidget);
-      expect(find.text('ITBIS incluido'), findsNothing);
-      await _turnEcfOn(tester);
-      expect(find.text('ITBIS incluido'), findsOneWidget);
-      expect(find.text('Precio + ITBIS'), findsOneWidget);
-    });
+    testWidgets(
+      'el módulo apagado conserva el control independiente del ITBIS',
+      (tester) async {
+        await _pumpSettings(tester, backend: _backendWith());
+        expect(find.text(_ecfPrepareLabel), findsNothing);
+        expect(find.text('Utilizar impuestos'), findsNothing);
+        expect(find.text('Utilizar ITBIS'), findsOneWidget);
+        expect(find.text('ITBIS incluido'), findsNothing);
+        await _turnEcfOn(tester);
+        expect(find.text('ITBIS incluido'), findsOneWidget);
+        expect(find.text('Precio + ITBIS'), findsOneWidget);
+      },
+    );
 
     testWidgets(
       '11 — al cambiar de empresa NO se reutiliza la bandera anterior',
@@ -846,10 +897,16 @@ void main() {
         await _pumpSettings(tester, backend: _backendWith(companyA: true));
 
         // Los dos controles conviven, con etiquetas distintas.
-        expect(find.text('Activar módulo de facturación electrónica'), findsOneWidget);
+        expect(
+          find.text('Activar módulo de facturación electrónica'),
+          findsOneWidget,
+        );
         expect(find.text('Vender sin comprobante'), findsOneWidget);
         // El valor mostrado es el del servidor: apagado por defecto.
-        expect(tester.widget<CompactSquareSwitch>(_allowSwitch()).value, isFalse);
+        expect(
+          tester.widget<CompactSquareSwitch>(_allowSwitch()).value,
+          isFalse,
+        );
       },
     );
 
@@ -862,9 +919,7 @@ void main() {
           backend: _backendWith(companyA: true),
         );
 
-        await tester.ensureVisible(
-          find.text('Vender sin comprobante'),
-        );
+        await tester.ensureVisible(find.text('Vender sin comprobante'));
         await tester.tap(_allowSwitch());
         await tester.pumpAndSettle();
 
@@ -875,7 +930,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(harness.backend.allowPatchCalls, [true]);
-        expect(tester.widget<CompactSquareSwitch>(_allowSwitch()).value, isTrue);
+        expect(
+          tester.widget<CompactSquareSwitch>(_allowSwitch()).value,
+          isTrue,
+        );
         // Nada de peticiones fuera del repositorio e-CF configurado.
         expect(harness.httpCalls, isEmpty);
       },

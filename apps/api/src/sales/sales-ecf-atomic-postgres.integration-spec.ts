@@ -11,6 +11,7 @@ import * as fiscalMapper from "../ecf/fiscal-core/alanube-dom.mapper";
 import { EcfSaleFiscalAdapter } from "../ecf/pos/ecf-sale-fiscal.adapter";
 import { mapSaleSnapshotToEcfDocument } from "../ecf/pos/ecf-sale-adapter";
 import { mapEcfToDosaDraft } from "../ecf/provider/dosa/dosa-ecf.mapper";
+import { OpenSalesTicketsService } from "./open-sales-tickets.service";
 
 const local = process.env.ECF_POSTGRES_UAT === "true" ? describe : describe.skip;
 local("atomic electronic checkout on owned PostgreSQL, with no external emission", () => {
@@ -61,6 +62,30 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect((await db.product.findFirstOrThrow({ where: { companyId: f.companyId, id: f.product.id } })).stock.toString()).toBe("10");
     expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: "E31" } })).nextNumber).toBe(1);
   }
+  it("serializes initial ticket writes even when the company state row does not exist", async () => {
+    const f = await fixture();
+    const delayed = db.$extends({ query: { openSalesTicketState: {
+      async findUnique({ args, query }) {
+        const value = await query(args);
+        // Enlarge the real race window after the read, not a mock transaction.
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return value;
+      },
+    } } });
+    const tickets = new OpenSalesTicketsService(delayed as unknown as PrismaService);
+    const stamp = new Date().toISOString();
+    const rows = Array.from({ length: 8 }, (_, index) => ({
+      id: `device-${index}`, title: `Device ${index}`, updatedAt: stamp,
+      items: [{ qty: 1 }],
+    }));
+    await Promise.all(rows.map(row => tickets.mergeState(f.user, { tickets: [row] })));
+    await Promise.all(rows.slice(0, 4).map(row => tickets.replaceState(f.user, { tickets: [row] })));
+    const saved = await tickets.getState(f.user);
+    expect(saved.tickets.map((row: any) => row.id).sort())
+      .toEqual(rows.map(row => row.id).sort());
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(0);
+  });
+
   it.each(["DOSA_EMISSION_ENABLED", "DOSA_PRODUCTION_EMISSION_ENABLED", "DOSA_CONFIRMED_DGII_OUTCOMES_ENABLED"])("rejects %s=false before financial or inventory writes", async key => {
     const f = await fixture(); process.env[key] = "false";
     await expect(sales.create(f.user, f.dto)).rejects.toThrow(); await expectUntouched(f);
@@ -183,5 +208,120 @@ local("atomic electronic checkout on owned PostgreSQL, with no external emission
     expect(normal.taxAmount.toString()).toBe("18"); expect(legacy.totalSold.toString()).toBe("118");
     expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(0);
     expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId } })).toBe(0);
+  });
+  it.each(["E31", "E32"])("a stock rejection with %s leaves no fiscal effect", async (type) => {
+    // El rechazo por existencias debe ser identico con o sin comprobante: no
+    // puede quedarse un documento, un intento de emision ni una secuencia
+    // consumida. Se alinea stock y almacen a 0 para forzar el rechazo real.
+    const f = await fixture();
+    await db.product.update({ where: { id: f.product.id }, data: { stock: 0 } });
+    await db.warehouseStock.updateMany({ where: { companyId: f.companyId }, data: { quantity: 0 } });
+    const rejection = await sales.create(f.user, { ...f.dto, fiscalVoucherType: type }).then(
+      () => null,
+      (error: { getResponse?: () => unknown }) => error,
+    );
+    expect((rejection!.getResponse as () => any)()).toMatchObject({
+      code: "INSUFFICIENT_WAREHOUSE_STOCK",
+    });
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocumentAttempt.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: type } })).nextNumber).toBe(1);
+  });
+  it("a stock rejection leaves no sale, payment, cash, inventory or fiscal effect", async () => {
+    // El incidente que originó la reparación: existencias insuficientes.
+    // `Product.stock` y el almacén se alinean a 0 para que el rechazo sea el de
+    // inventario y no el de inventario descuadrado.
+    const f = await fixture();
+    await db.product.update({ where: { id: f.product.id }, data: { stock: 0 } });
+    await db.warehouseStock.updateMany({ where: { companyId: f.companyId }, data: { quantity: 0 } });
+    const rejection = await sales.create(f.user, f.dto).then(
+      () => null,
+      (error: { getResponse?: () => unknown }) => error,
+    );
+    expect(rejection).not.toBeNull();
+    expect((rejection!.getResponse as () => any)()).toMatchObject({
+      code: "INSUFFICIENT_WAREHOUSE_STOCK",
+    });
+    // Nada quedó registrado, en NINGUNA tabla con efectos.
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.saleItem.count({ where: { sale: { companyId: f.companyId } } })).toBe(0);
+    expect(await db.cashMovement.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.inventoryMovement.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfSequenceAuditLog.count({ where: { companyId: f.companyId } })).toBe(0);
+    expect(await db.ecfElectronicDocumentAttempt.count({ where: { companyId: f.companyId } })).toBe(0);
+    // El inventario no se movió ni quedó negativo.
+    expect((await db.product.findFirstOrThrow({ where: { id: f.product.id } })).stock.toString()).toBe("0");
+    expect((await db.warehouseStock.findFirstOrThrow({ where: { companyId: f.companyId } })).quantity.toString()).toBe("0");
+    expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: "E31" } })).nextNumber).toBe(1);
+  });
+  it("replaying the same clientRequestId with different items is a conflict, not a second sale", async () => {
+    const f = await fixture();
+    const first = await sales.create(f.user, f.dto);
+    const replay = await sales.create(f.user, {
+      ...f.dto,
+      items: [{ ...f.dto.items[0], qty: 2 }],
+    }).then(
+      () => null,
+      (error: { getResponse?: () => unknown }) => error,
+    );
+    expect((replay!.getResponse as () => any)()).toMatchObject({
+      code: "IDEMPOTENCY_PAYLOAD_MISMATCH",
+      saleId: first.id,
+    });
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.saleItem.count({ where: { sale: { companyId: f.companyId } } })).toBe(1);
+    expect(await db.inventoryMovement.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.ecfElectronicDocument.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect((await db.ecfSequence.findFirstOrThrow({ where: { companyId: f.companyId, documentType: "E31" } })).nextNumber).toBe(2);
+  });
+  it("two terminals selling the last unit: exactly one sale, no negative stock", async () => {
+    const f = await fixture();
+    await db.product.update({ where: { id: f.product.id }, data: { stock: 1 } });
+    await db.warehouseStock.updateMany({ where: { companyId: f.companyId }, data: { quantity: 1 } });
+    const attempts = await Promise.allSettled([
+      sales.create(f.user, { ...f.dto, clientRequestId: randomUUID() }),
+      sales.create(f.user, { ...f.dto, clientRequestId: randomUUID() }),
+    ]);
+    expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(1);
+    const rejected = attempts.filter(
+      (attempt): attempt is PromiseRejectedResult => attempt.status === "rejected",
+    );
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0].reason.getResponse as () => any)()).toMatchObject({
+      code: "INSUFFICIENT_WAREHOUSE_STOCK",
+    });
+    expect(await db.sale.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect(await db.inventoryMovement.count({ where: { companyId: f.companyId } })).toBe(1);
+    expect((await db.product.findFirstOrThrow({ where: { id: f.product.id } })).stock.toString()).toBe("0");
+    expect((await db.warehouseStock.findFirstOrThrow({ where: { companyId: f.companyId } })).quantity.toString()).toBe("0");
+  });
+  it("two companies with the same clientRequestId never see each other's sale", async () => {
+    const a = await fixture();
+    const b = await fixture();
+    const shared = randomUUID();
+    const saleA = await sales.create(a.user, { ...a.dto, clientRequestId: shared });
+    const saleB = await sales.create(b.user, { ...b.dto, clientRequestId: shared });
+    expect(saleA.id).not.toBe(saleB.id);
+    expect(await db.sale.count({ where: { companyId: a.companyId, clientRequestId: shared } })).toBe(1);
+    expect(await db.sale.count({ where: { companyId: b.companyId, clientRequestId: shared } })).toBe(1);
+
+    const { SaleAttemptReconciliationService } = await import(
+      "./sale-attempt-reconciliation.service"
+    );
+    const reconciliation = new SaleAttemptReconciliationService(db);
+    const checkA = await reconciliation.reconcile(a.user as any, shared);
+    const checkB = await reconciliation.reconcile(b.user as any, shared);
+    expect(checkA.sale?.id).toBe(saleA.id);
+    expect(checkB.sale?.id).toBe(saleB.id);
+
+    // Un intento que solo existe en A no aparece al consultarlo desde B.
+    const onlyA = randomUUID();
+    await sales.create(a.user, { ...a.dto, clientRequestId: onlyA });
+    const invisibleFromB = await reconciliation.reconcile(b.user as any, onlyA);
+    expect(invisibleFromB.status).toBe("NOT_FOUND");
+    expect(invisibleFromB.sale).toBeNull();
   });
 });

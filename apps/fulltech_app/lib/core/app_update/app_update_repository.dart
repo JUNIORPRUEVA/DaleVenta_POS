@@ -5,17 +5,47 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../api/api_routes.dart';
 import '../api/env.dart';
+import '../config/product_config.dart';
 import '../debug/trace_log.dart';
 import 'app_update_models.dart';
+import 'update_check_failure.dart';
 
 final appUpdateRepositoryProvider = Provider<AppUpdateRepository>((ref) {
   return AppUpdateRepository();
 });
 
 class AppUpdateRepository {
-  AppUpdateRepository({Dio? dio}) : _dio = dio;
+  AppUpdateRepository({
+    Dio? dio,
+    List<Uri>? checkEndpoints,
+    Future<void> Function(Duration)? delay,
+  }) : _dio = dio,
+       _checkEndpoints = checkEndpoints,
+       _delay = delay ?? Future<void>.delayed;
 
   final Dio? _dio;
+  final List<Uri>? _checkEndpoints;
+  final Future<void> Function(Duration) _delay;
+
+  static const productionBackup =
+      'https://fullposcloud.fulltechrd.com/desktop-updates/check';
+
+  /// No production fallback is attached to custom, local or UAT backends.
+  static List<Uri> endpointsFor(
+    String baseUrl, {
+    bool allowProductionBackup = true,
+  }) {
+    final primary = Uri.parse(
+      '${baseUrl.replaceFirst(RegExp(r'/+$'), '')}${ApiRoutes.releaseCheckUpdate}',
+    );
+    return [
+      primary,
+      if (allowProductionBackup &&
+          baseUrl.replaceFirst(RegExp(r'/+$'), '') ==
+              ProductConfig.productionApiBaseUrl)
+        Uri.parse(productionBackup),
+    ];
+  }
 
   bool get isConfigured =>
       !Env.appUpdatesDisabled && Env.apiBaseUrl.trim().isNotEmpty;
@@ -71,28 +101,67 @@ class AppUpdateRepository {
           ),
         );
 
+    final endpoints =
+        _checkEndpoints ??
+        endpointsFor(
+          _dio?.options.baseUrl.isNotEmpty == true
+              ? _dio!.options.baseUrl
+              : Env.apiBaseUrl,
+          allowProductionBackup: _dio == null && !kIsWeb,
+        );
     try {
-      final response = await dio.get<Map<String, dynamic>>(
-        ApiRoutes.releaseCheckUpdate,
-        queryParameters: {
-          'platform': installedRelease.platform.apiValue,
-          'channel': 'stable',
-          'version': installedRelease.currentVersion,
-          'build': installedRelease.currentBuild,
-        },
-      );
+      Object? primaryFailure;
+      StackTrace? primaryStack;
+      for (var attempt = 0; attempt < 3; attempt++) {
+        final endpoint =
+            endpoints[attempt == 0 || endpoints.length == 1 ? 0 : 1];
+        if (attempt > 0) await _delay(Duration(milliseconds: 500 * attempt));
+        try {
+          final response = await dio.get<Map<String, dynamic>>(
+            endpoint.toString(),
+            options: Options(followRedirects: false),
+            queryParameters: {
+              'platform': installedRelease.platform.apiValue,
+              'channel': 'stable',
+              'version': installedRelease.currentVersion,
+              'build': installedRelease.currentBuild,
+            },
+          );
 
-      final data = response.data ?? const <String, dynamic>{};
-      final parsed = UpdateManifest.fromJson(data);
-      final safe = parsed.isNewerThan(installedRelease.currentBuild)
-          ? parsed
-          : UpdateManifest.noUpdate();
-      TraceLog.log(
-        'AppUpdate',
-        'check done update=${safe.updateAvailable} build=${safe.buildNumber ?? 'none'}',
-        seq: seq,
-      );
-      return safe;
+          // Keep the existing strict parser and its numeric-string compatibility.
+          final parsed = UpdateManifest.fromJson(response.data ?? const {});
+          final safe = parsed.isNewerThan(installedRelease.currentBuild)
+              ? parsed
+              : UpdateManifest.noUpdate();
+          TraceLog.log(
+            'AppUpdate',
+            'check done update=${safe.updateAvailable} build=${safe.buildNumber ?? 'none'}',
+            seq: seq,
+          );
+          return safe;
+        } catch (error, stack) {
+          if (attempt == 0) {
+            primaryFailure = error;
+            primaryStack = stack;
+          }
+          TraceLog.log(
+            'AppUpdate',
+            'check attempt=${attempt + 1} host=${endpoint.host} stage=${updateCheckFailureStage(error)}',
+            seq: seq,
+          );
+          // A PWA rollback may remove the new fallback route. Keep the original
+          // network failure recoverable instead of turning it into terminal 404.
+          if (attempt > 0 &&
+              endpoints.length > 1 &&
+              error is DioException &&
+              error.response?.statusCode == 404 &&
+              primaryFailure != null) {
+            Error.throwWithStackTrace(primaryFailure, primaryStack!);
+          }
+          if (!isRecoverableUpdateCheck(error) || attempt == 2) rethrow;
+        }
+      }
+      throw StateError('No update endpoint available');
     } catch (error, stackTrace) {
       TraceLog.log(
         'AppUpdate',

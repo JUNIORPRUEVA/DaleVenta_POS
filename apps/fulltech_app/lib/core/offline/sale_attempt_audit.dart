@@ -21,6 +21,12 @@ enum SaleAttemptDecision {
   /// No se pudo concluir: el intento se conserva intacto.
   keptInconclusive,
 
+  /// El propio servidor RECHAZÓ la operación con evidencia suficiente de que no
+  /// hubo venta ni efectos pendientes (por ejemplo, existencias insuficientes).
+  /// Se registra la evidencia y se libera el intento: no es una operación
+  /// incierta y no debe llegar al Centro de recuperación.
+  autoDefinitivelyRejected,
+
   /// El encargado declara que la venta NO se realizó. No borra hechos en el
   /// servidor; solo cierra la incidencia local con rastro.
   manualNotPerformed,
@@ -45,6 +51,8 @@ enum SaleAttemptDecision {
         return SaleAttemptDecision.autoRegisteredThenVoided;
       case 'KEPT_INCONCLUSIVE':
         return SaleAttemptDecision.keptInconclusive;
+      case 'AUTO_DEFINITIVELY_REJECTED':
+        return SaleAttemptDecision.autoDefinitivelyRejected;
       case 'MANUAL_NOT_PERFORMED':
         return SaleAttemptDecision.manualNotPerformed;
       case 'MANUAL_MONEY_RECEIVED':
@@ -65,6 +73,7 @@ extension SaleAttemptDecisionLabel on SaleAttemptDecision {
     SaleAttemptDecision.autoRegisteredThenVoided =>
       'AUTO_REGISTERED_THEN_VOIDED',
     SaleAttemptDecision.keptInconclusive => 'KEPT_INCONCLUSIVE',
+    SaleAttemptDecision.autoDefinitivelyRejected => 'AUTO_DEFINITIVELY_REJECTED',
     SaleAttemptDecision.manualNotPerformed => 'MANUAL_NOT_PERFORMED',
     SaleAttemptDecision.manualMoneyReceived => 'MANUAL_MONEY_RECEIVED',
     SaleAttemptDecision.manualEscalated => 'MANUAL_ESCALATED',
@@ -81,6 +90,7 @@ extension SaleAttemptDecisionLabel on SaleAttemptDecision {
   bool get resolvesIncident =>
       this == SaleAttemptDecision.autoConfirmed ||
       this == SaleAttemptDecision.autoRegisteredThenVoided ||
+      this == SaleAttemptDecision.autoDefinitivelyRejected ||
       this == SaleAttemptDecision.manualNotPerformed ||
       this == SaleAttemptDecision.manualMoneyReceived;
 }

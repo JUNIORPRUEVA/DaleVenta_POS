@@ -35,4 +35,21 @@ class OpenSalesTicketsRepository {
       options: Options(extra: {'skipLoader': true, 'silent': true}),
     );
   }
+
+  /// Fusión por ticket: nunca borra los tickets que este equipo no conoce.
+  ///
+  /// Devuelve el estado fusionado del servidor para adoptarlo en pantalla.
+  Future<Map<String, dynamic>?> merge({
+    required String? activeId,
+    required List<Map<String, dynamic>> tickets,
+  }) async {
+    final res = await _dio.patch(
+      ApiRoutes.salesOpenTickets,
+      data: {'activeId': activeId, 'tickets': tickets},
+      options: Options(extra: {'skipLoader': true, 'silent': true}),
+    );
+    final data = res.data;
+    if (data is Map) return data.cast<String, dynamic>();
+    return null;
+  }
 }

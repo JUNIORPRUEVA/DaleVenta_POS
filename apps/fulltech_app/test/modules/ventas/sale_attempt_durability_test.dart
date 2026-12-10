@@ -8,6 +8,7 @@ import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/offline/offline_emergency_policy.dart';
+import 'package:daleventa_pos/core/offline/sale_attempt_audit.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/core/offline/sync_queue_service.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_connection_guard.dart';
@@ -189,7 +190,7 @@ void main() {
     dio.close(force: true);
   });
 
-  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'fiscal-classification']) {
+  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'audit-failure', 'fiscal-classification']) {
     test('Windows release attempt durability: $mode', () async {
       var posts = 0;
       final dio = Dio();
@@ -212,7 +213,7 @@ void main() {
           throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
         }
         if (mode == '403') return ResponseBody.fromString('{"message":"denied"}', 403, headers: {Headers.contentTypeHeader: ['application/json']});
-        if (mode == 'stock-conflict') {
+        if (mode == 'stock-conflict' || mode == 'audit-failure') {
           return ResponseBody.fromString(jsonEncode({
             'code': 'INSUFFICIENT_WAREHOUSE_STOCK',
             'message': 'El stock cambió mientras el dispositivo estaba sin conexión.',
@@ -231,17 +232,23 @@ void main() {
         final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
         await db.execute("CREATE TRIGGER no_attempt BEFORE INSERT ON pending_actions BEGIN SELECT RAISE(ABORT, 'phase16 storage unavailable'); END");
       }
+      if (mode == 'audit-failure') {
+        await store.readCacheEntry('warmup');
+        final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
+        await db.execute("CREATE TRIGGER no_audit BEFORE INSERT ON sale_attempt_audit BEGIN SELECT RAISE(ABORT, 'audit storage unavailable'); END");
+      }
       if (mode == 'success') {
         expect((await charge(repo, 'request-a'))?.id, 'remote-sale-a');
-      } else if (mode == 'stock-conflict') {
+      } else if (mode == 'stock-conflict' || mode == 'audit-failure') {
         await expectLater(charge(repo, 'request-a'), throwsA(isA<ApiException>()
           .having((e) => e.message, 'customer explanation', contains('Cantidad solicitada: 4. Disponible: 2.'))
+          .having((e) => e.message, 'nothing was charged', contains('No se completó la venta'))
           .having((e) => e.responseBody, 'original diagnostics', contains('INSUFFICIENT_WAREHOUSE_STOCK'))));
       } else {
         await expectLater(charge(repo, 'request-a'), throwsA(anything));
       }
       final remaining = await store.listPendingActions(companyId:'company-a',userId:'user-a');
-      if (mode == 'timeout' || mode == 'scope-change' || mode == 'stock-conflict') {
+      if (mode == 'timeout' || mode == 'scope-change') {
         expect(remaining.single.type, 'sales.attempt');
         expect(remaining.single.idempotencyKey, 'request-a');
         expect(await store.listOfflineSales(companyId:'company-b',userId:'user-b'), isEmpty);
@@ -250,8 +257,26 @@ void main() {
           await expectLater(charge(repo, 'request-b'), throwsA(anything));
           expect(posts, 1, reason: 'This second request has identical cart contents inside the 30-minute guard window');
         }
+      } else if (mode == 'audit-failure') {
+        expect(remaining.single.type, 'sales.attempt');
+        expect(remaining.single.idempotencyKey, 'request-a');
+        expect(await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a'), isEmpty);
+      } else if (mode == 'stock-conflict') {
+        // Un rechazo por existencias revierte toda la venta en el servidor:
+        // nada quedó registrado y el intento NO debe sobrevivir como «cobro
+        // por confirmar» (antes se quedaba para siempre y bloqueaba la caja).
+        expect(remaining, isEmpty,
+          reason: 'A stock rejection is definitive: no sale exists to reconcile');
+        final audit = await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a', limit: 10);
+        expect(audit.single.decision, SaleAttemptDecision.autoDefinitivelyRejected,
+          reason: 'The rejection is kept as auditable evidence');
+        // El mismo carrito puede volver a intentarse en cuanto se repone stock.
+        await expectLater(charge(repo, 'request-c'), throwsA(anything));
+        expect(posts, 2, reason: 'The released attempt must not block the same cart');
       } else { expect(remaining, isEmpty); }
-      expect(posts, mode == 'disk-error' ? 0 : 1);
+      expect(posts, mode == 'disk-error' ? 0 : (mode == 'stock-conflict' ? 2 : 1));
       dio.close(force:true);
     });
   }

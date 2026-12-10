@@ -28,7 +28,11 @@ String? customerOperationErrorMessage(Object? source, {int? statusCode}) {
     final quantities = requested != null && available != null
         ? ' Cantidad solicitada: $requested. Disponible: $available.'
         : '';
-    return 'Existencias insuficientes$name.$quantities Revisa la cantidad antes de cobrar.';
+    // El sistema sabe que la transacción informática NO se completó; no sabe si
+    // el cajero ya recibió efectivo. El mensaje describe el hecho comprobable
+    // sin afirmar nada sobre el dinero.
+    return 'No se completó la venta. Existencias insuficientes$name.'
+        '$quantities Revisa la cantidad antes de cobrar.';
   }
   if (text.contains('origin_session_closed')) {
     return 'El turno original está cerrado. Comprueba el registro; no repitas la operación.';

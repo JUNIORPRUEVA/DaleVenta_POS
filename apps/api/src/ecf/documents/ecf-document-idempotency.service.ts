@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { BadRequestException, ConflictException, Injectable } from "@nestjs/common";
+import { LicenseEntitlementsService } from "../../license/plans/license-entitlements.service";
 import {
   EcfElectronicDocumentOperation,
   EcfElectronicDocumentStatus,
@@ -58,6 +59,8 @@ export class EcfDocumentIdempotencyService {
     const payloadFingerprint = fingerprint(input.document);
     const idempotencyKey = this.idempotencyKey(input);
     const prepare = async (tx: Prisma.TransactionClient) => {
+      const entitlements = new LicenseEntitlementsService(this.prisma);
+      const rights = await entitlements.lockEcfQuota(input.companyId, input.environment!, tx);
       const existing = await tx.ecfElectronicDocument.findUnique({
         where: {
           companyId_idempotencyKey: {
@@ -74,6 +77,7 @@ export class EcfDocumentIdempotencyService {
         }
         return existing;
       }
+      await entitlements.assertEcfMonthlySlot(input.companyId, input.environment!, tx, rights);
       const created = await tx.ecfElectronicDocument.create({
         data: {
           companyId: input.companyId,
