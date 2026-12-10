@@ -84,14 +84,18 @@ void main() {
           ),
         ),
       );
-      await controller.scheduleInitialCheck();
-      for (
-        var i = 0;
-        i < 150 && controller.state.persisted.lastUpdateResult != 'CHECK_ERROR';
-        i++
-      ) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      // Native HTTP and recovery timers need the real event loop. Pumping
+      // synthetic frames can stall when the desktop window stops receiving them.
+      await tester.runAsync(() async {
+        await controller.scheduleInitialCheck();
+        for (
+          var i = 0;
+          i < 150 && controller.state.persisted.lastUpdateResult != 'CHECK_ERROR';
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      });
       expect(controller.state.persisted.lastUpdateResult, 'CHECK_ERROR');
       expect(controller.state.blocksUsage, isFalse);
       final failedRequests = requests;
@@ -100,14 +104,16 @@ void main() {
         2,
       ); // At most three requests: primary + backup twice.
       available = true;
-      controller.onServerReachable();
-      for (
-        var i = 0;
-        i < 100 && controller.lastSuccessfulCheckAt == null;
-        i++
-      ) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await tester.runAsync(() async {
+        controller.onServerReachable();
+        for (
+          var i = 0;
+          i < 100 && controller.lastSuccessfulCheckAt == null;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      });
       expect(controller.lastSuccessfulCheckAt, isNotNull);
       expect(controller.state.persisted.lastUpdateResult, 'UP_TO_DATE');
       expect(controller.state.blocksUsage, isFalse);
