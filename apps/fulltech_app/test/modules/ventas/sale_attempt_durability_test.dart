@@ -8,6 +8,7 @@ import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/offline/offline_emergency_policy.dart';
+import 'package:daleventa_pos/core/offline/sale_attempt_audit.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/core/offline/sync_queue_service.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_connection_guard.dart';
@@ -236,12 +237,13 @@ void main() {
       } else if (mode == 'stock-conflict') {
         await expectLater(charge(repo, 'request-a'), throwsA(isA<ApiException>()
           .having((e) => e.message, 'customer explanation', contains('Cantidad solicitada: 4. Disponible: 2.'))
+          .having((e) => e.message, 'nothing was charged', contains('No se completó la venta'))
           .having((e) => e.responseBody, 'original diagnostics', contains('INSUFFICIENT_WAREHOUSE_STOCK'))));
       } else {
         await expectLater(charge(repo, 'request-a'), throwsA(anything));
       }
       final remaining = await store.listPendingActions(companyId:'company-a',userId:'user-a');
-      if (mode == 'timeout' || mode == 'scope-change' || mode == 'stock-conflict') {
+      if (mode == 'timeout' || mode == 'scope-change') {
         expect(remaining.single.type, 'sales.attempt');
         expect(remaining.single.idempotencyKey, 'request-a');
         expect(await store.listOfflineSales(companyId:'company-b',userId:'user-b'), isEmpty);
@@ -250,8 +252,21 @@ void main() {
           await expectLater(charge(repo, 'request-b'), throwsA(anything));
           expect(posts, 1, reason: 'This second request has identical cart contents inside the 30-minute guard window');
         }
+      } else if (mode == 'stock-conflict') {
+        // Un rechazo por existencias revierte toda la venta en el servidor:
+        // nada quedó registrado y el intento NO debe sobrevivir como «cobro
+        // por confirmar» (antes se quedaba para siempre y bloqueaba la caja).
+        expect(remaining, isEmpty,
+          reason: 'A stock rejection is definitive: no sale exists to reconcile');
+        final audit = await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a', limit: 10);
+        expect(audit.single.decision, SaleAttemptDecision.autoDefinitivelyRejected,
+          reason: 'The rejection is kept as auditable evidence');
+        // El mismo carrito puede volver a intentarse en cuanto se repone stock.
+        await expectLater(charge(repo, 'request-c'), throwsA(anything));
+        expect(posts, 2, reason: 'The released attempt must not block the same cart');
       } else { expect(remaining, isEmpty); }
-      expect(posts, mode == 'disk-error' ? 0 : 1);
+      expect(posts, mode == 'disk-error' ? 0 : (mode == 'stock-conflict' ? 2 : 1));
       dio.close(force:true);
     });
   }

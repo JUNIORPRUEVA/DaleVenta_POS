@@ -711,6 +711,17 @@ class _SaleAttemptRecoveryScreenState
     final obligations = (_companyId ?? '').isEmpty ? null
         : ref.watch(reconciliationObligationsProvider(_companyId!));
     final cases = ref.watch(recoveryReviewsProvider);
+    // Dos cifras para el cajero: lo que se está subiendo y lo que exige una
+    // decisión humana. El detalle (reintentables, bloqueadas, conflictos) sigue
+    // existiendo en los registros y en las listas de abajo.
+    final porSincronizar =
+        queue.pendingCount + queue.errorCount + queue.syncingCount;
+    final porAtender = _attempts.length +
+        queue.blockedCount +
+        queue.conflictCount +
+        active.length +
+        _pendingDeclarations +
+        (hasOpenReviews ? 1 : 0);
     final allClear = !_loading && _error == null && _attempts.isEmpty &&
         active.isEmpty && _pendingDeclarations == 0 && !hasOpenReviews &&
         queue.pendingCount + queue.errorCount + queue.blockedCount + queue.conflictCount + queue.syncingCount == 0 &&
@@ -784,38 +795,26 @@ class _SaleAttemptRecoveryScreenState
                             _RecoveryMetric(
                               label: switch (server) {
                                 ServerConnection.reachable =>
-                                  'Servidor accesible',
+                                  'Con conexión',
                                 ServerConnection.unreachable => 'Sin conexión',
                                 ServerConnection.unknown =>
-                                  'Servidor sin comprobar',
+                                  'Conexión sin comprobar',
                               },
                               icon: server == ServerConnection.reachable
                                   ? Icons.cloud_done_outlined
                                   : Icons.cloud_outlined,
                             ),
-                            if (queue.pendingCount > 0)
+                            // Solo dos cifras: lo que falta por subir y lo que de
+                            // verdad necesita una persona. El resto es diagnóstico
+                            // y vive en el registro técnico, no en la vista.
+                            _RecoveryMetric(
+                              label: '$porSincronizar por sincronizar',
+                              icon: Icons.sync_outlined,
+                            ),
+                            if (porAtender > 0)
                               _RecoveryMetric(
-                                label: '${queue.pendingCount} pendientes',
-                              ),
-                            if (queue.errorCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.errorCount} reintentables',
-                              ),
-                            if (queue.blockedCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.blockedCount} bloqueadas',
-                              ),
-                            if (queue.conflictCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.conflictCount} por revisar',
-                              ),
-                            if (queue.pendingCount +
-                                    queue.errorCount +
-                                    queue.blockedCount +
-                                    queue.conflictCount ==
-                                0)
-                              const _RecoveryMetric(
-                                label: 'Sin pendientes locales',
+                                label: '$porAtender requieren atención',
+                                icon: Icons.report_problem_outlined,
                               ),
                           ],
                         ),
