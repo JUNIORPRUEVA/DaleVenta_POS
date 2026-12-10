@@ -114,7 +114,7 @@ No asegura aceptación DGII de una factura que no se haya emitido. La versión
 instalada antigua sigue sin recibir estas correcciones hasta una publicación
 posterior autorizada, con migración y actualización de clientes coordinadas.
 
-## Cierre de fase: NO-GO
+## Checkpoint anterior: NO-GO (superado en la reanudación indicada abajo)
 
 La funcionalidad de resolución y las pruebas nativas pasaron. El modo adicional
 de exportar todas las capturas de Facturación sigue sin quedar verde. No se
@@ -158,3 +158,83 @@ checkpoint final y ejecutar la compilación web local. Esos dos últimos comando
 no se ejecutaron en el lanzador final porque la prueba previa terminó con error.
 El análisis anterior de la app y la compilación nativa sí se ejecutaron y sus
 resultados están registrados arriba. No hubo push, PR, merge ni deploy.
+
+## Reanudación solicitada por el propietario — 10/12/2026
+
+Plan local: aislar el origen del fallo de capturas sin cambiar código de
+negocio, mantener todas las aserciones, repetir la batería afectada y cerrar
+análisis/compilación web pendientes. Producción y PR permanecen intactos.
+
+Evidencia de causa:
+
+- Instrumentar el ciclo completo de Dio y drenarlo en teardown no resolvió el
+  fallo (13 PASS, 8 FAIL; `C:/t/fp-recovery-visual-tracked.log`). La instrumentación
+  se retiró. El SDK verifica los temporizadores antes del teardown de package:test.
+- El caso de turno vencido, ejecutado solo con capturas, pasó sus tres variantes
+  (`C:/t/fp-recovery-visual-isolated.log`). El fallo dependía del orden.
+- La prueba anterior de cierre remoto sustituía la fábrica global de SQLite por
+  FFI y no la restauraba. Las capturas posteriores permitían que callbacks de
+  caché arrancaran E/S real bajo el reloj simulado del widget test.
+- Se conserva/restaura `databaseFactoryOrNull`, incluida la ausencia original
+  de fábrica. Un primer ensayo usó el getter no nullable y falló con
+  `databaseFactory not initialized` (20 PASS, 1 FAIL;
+  `C:/t/fp-recovery-visual-factory.log`); se corrigió usando la API nullable
+  exportada por la dependencia instalada. No se cambió SQLite en el producto.
+- Resultado completo con exportación activa: **21 PASS, cero fallos**
+  (`C:/t/fp-recovery-visual-final-closed.log`). Ninguna aserción desactivada.
+
+Se volvió a inspeccionar la captura real del widget de Facturación a 1280×900:
+`.uat/evidence/recovery-warning-final/checkout-warning-android.png`. El aviso de
+prevalidación es naranja suave y el carrito sigue visible y editable. No es una
+venta productiva ni una captura de un dispositivo Android.
+
+Validación repetida sobre la corrección final, desde `apps/fulltech_app`:
+
+```text
+flutter test --no-pub test/core/offline test/features/offline test/modules/ventas test/modules/cotizaciones --concurrency=1
+742 PASS, 5 omitidas, 0 FAIL (2 min 58 s).
+Log: C:/t/fp-recovery-closure-regression.log
+
+flutter analyze --no-pub
+No issues found (91.6 s).
+Log: C:/t/fp-recovery-closure-analyze.log
+```
+
+Las omisiones de esta batería son opt-in (ensayos de API local, copia SQLite y
+proceso externo); no se presentan como ejecutadas por ese comando. Los ensayos
+HTTP/PostgreSQL y Windows ejecutados por separado figuran en las evidencias
+anteriores. No cambió el código de aplicación desde esas pruebas nativas.
+
+Límites de publicación conservados: no hay actualización del PR, push ni merge.
+La migración aditiva del cobro único sigue siendo exclusivamente local; su
+aplicación productiva requiere preparación, respaldo y autorización separados.
+El despliegue debe coordinar API y clientes que envían la identidad del ticket:
+las versiones antiguas no ofrecen la garantía de cobro único entre equipos.
+El pendiente histórico de FULLTECH y el caso LANOTABAR no se borraron ni se
+declararon resueltos en producción. Tampoco se emitió un e-CF real.
+
+## Cierre local final: GO para revisión; producción permanece NO-GO
+
+```text
+flutter build web --no-pub --release --dart-define=FULLPOS_UAT_PROFILE=true --dart-define=APP_ENV=local --dart-define=API_BASE_URL=http://127.0.0.1:46554
+PASS: Built build/web (93.6 s), destino de API exclusivamente local.
+Log: C:/t/fp-recovery-closure-web.log
+
+git diff --check
+PASS (sin errores de whitespace).
+```
+
+El compilador advierte incompatibilidades de dependencias para un posible
+build WebAssembly (`flutter_secure_storage_web`, `geolocator_web`, `image`,
+`socket_io_common`). Este comando generó correctamente la versión JavaScript;
+no se solicitó ni se declara validada una versión Wasm.
+
+La única modificación de código en esta reanudación son cuatro líneas en el
+fixture de SQLite del test de Facturación. Se revisó el diff final y no quedaron
+la instrumentación de Dio ni esperas especulativas nuevas. Se mantienen las
+correcciones de recuperación/cobro de los checkpoints anteriores y todas sus
+aserciones. No se ofrece una garantía absoluta fuera de los escenarios probados.
+
+Próxima fase, fuera de este encargo: revisar e integrar los checkpoints en el
+candidato limpio, comprobar CI de ese candidato y preparar el plan coordinado
+de migración/API/clientes. Se conserva la instrucción de detenerse antes del PR.

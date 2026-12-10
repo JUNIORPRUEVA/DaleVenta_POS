@@ -555,6 +555,7 @@ void main() {
   testWidgets('remote paid ticket cannot replace an editor during payment; cancel refreshes it', (tester) async {
     SharedPreferences.setMockInitialValues({});
     sqfliteFfiInit();
+    final previousFactory = databaseFactoryOrNull;
     databaseFactory = databaseFactoryFfi;
     late Directory isolated;
     late String previous;
@@ -576,6 +577,9 @@ void main() {
         }
       }
       await databaseFactory.setDatabasesPath(previous);
+      // This integration-style fixture must not enable real SQLite I/O in
+      // later widget tests, whose async callbacks use Flutter's fake clock.
+      databaseFactoryOrNull = previousFactory;
       await isolated.delete(recursive: true);
     });
     final tickets = _DelayedTicketClose();
