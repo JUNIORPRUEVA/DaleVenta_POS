@@ -141,4 +141,3 @@ Inventario de solo lectura de las dos copias Git. Las cifras son archivos pendie
 | `C:/t/fp-win153` | `agent/windows-release-153-20261201` | `872a38703` | 0 |
 
 Los archivos del IDE antiguo se preservan en `archive/pending-local-20261210` (`d86e5b807`); ese checkpoint no es candidato a merge porque conserva configuración y versión antiguas. Los datos y archivos ignorados permanecen locales y no se publican.
-

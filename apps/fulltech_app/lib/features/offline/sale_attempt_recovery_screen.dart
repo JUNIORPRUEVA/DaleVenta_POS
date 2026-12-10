@@ -67,6 +67,7 @@ class _SaleAttemptRecoveryScreenState
   List<PendingSyncAction> _queuedDeclarations = const [];
   List<PendingSyncAction> _attempts = const [];
   List<PendingSyncAction> _financialActions = const [];
+  Set<String> _attentionActionIds = const {};
   final Map<String, List<SaleAttemptAuditEntry>> _history = {};
   final Set<String> _busy = <String>{};
 
@@ -105,6 +106,7 @@ class _SaleAttemptRecoveryScreenState
           _loading = false;
           _attempts = const [];
           _financialActions = const [];
+          _attentionActionIds = const {};
           _queuedDeclarations = const [];
           _history.clear();
           _companyId = null;
@@ -161,6 +163,11 @@ class _SaleAttemptRecoveryScreenState
         _attempts = attempts;
         _pendingDeclarations = declarations.length;
         _queuedDeclarations = declarations;
+        _attentionActionIds = queued
+            .where((action) => action.status != 'review_resolved' &&
+                action.status != 'syncing' && !action.isAutomaticallyRetryable)
+            .map((action) => action.id)
+            .toSet();
         _financialActions = queued
             .where(
               (action) =>
@@ -666,6 +673,7 @@ class _SaleAttemptRecoveryScreenState
           _attempts = const [];
           _queuedDeclarations = const [];
           _financialActions = const [];
+          _attentionActionIds = const {};
           _history.clear();
           _companyId = null;
         });
@@ -716,12 +724,18 @@ class _SaleAttemptRecoveryScreenState
     // existiendo en los registros y en las listas de abajo.
     final porSincronizar =
         queue.pendingCount + queue.errorCount + queue.syncingCount;
-    final porAtender = _attempts.length +
-        queue.blockedCount +
-        queue.conflictCount +
-        active.length +
-        _pendingDeclarations +
-        (hasOpenReviews ? 1 : 0);
+    // El intento ya está en la cola: sumar ambas listas cuenta dos veces
+    // el mismo cobro. Una revisión remota conserva su identidad de origen.
+    final attentionIds = {..._attentionActionIds};
+    final currentUserId = ref.watch(authStateProvider).user?.id;
+    for (final row in cases.asData?.value ?? <Map<String, dynamic>>[]) {
+      if (row['needsIntervention'] != true) continue;
+      final sourceId = row['sourceActionId']?.toString().trim() ?? '';
+      attentionIds.add(row['sourceUserId'] == currentUserId && sourceId.isNotEmpty
+          ? sourceId
+          : 'review:${row['id']}');
+    }
+    final porAtender = attentionIds.length;
     final allClear = !_loading && _error == null && _attempts.isEmpty &&
         active.isEmpty && _pendingDeclarations == 0 && !hasOpenReviews &&
         queue.pendingCount + queue.errorCount + queue.blockedCount + queue.conflictCount + queue.syncingCount == 0 &&

@@ -240,7 +240,7 @@ void main() {
     await shot(tester, '02-mensaje-existencias');
   });
 
-  testWidgets('el Centro de recuperación real muestra tres cifras y conserva el pendiente tras reiniciar',
+  testWidgets('el Centro de recuperación cuenta una vez cada pendiente y lo conserva tras reabrir la base',
       (tester) async {
     final store = OfflineStore.instance;
     final id = 'windows-ui-${DateTime.now().microsecondsSinceEpoch}';
@@ -283,6 +283,7 @@ void main() {
       ),
     );
     await until(tester, find.textContaining('requieren atención'));
+    expect(find.text('1 requieren atención'), findsOneWidget);
     expect(find.textContaining('por sincronizar'), findsWidgets);
     await shot(tester, '03-centro-recuperacion');
 
@@ -308,6 +309,7 @@ void main() {
       ),
     );
     await until(tester, find.textContaining('requieren atención'));
+    expect(find.text('1 requieren atención'), findsOneWidget);
     await shot(tester, '04-centro-recuperacion-tras-reinicio');
   });
 

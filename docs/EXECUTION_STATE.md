@@ -18,7 +18,12 @@ Flutter general inicial: 3180 PASS, 12 omitidas y 9 fallos. Se corrigió el
 editor vacío y la repetición de seis archivos afectados/colindantes pasó 82
 pruebas. No se desactivaron las regresiones. La ejecución Flutter→HTTP→PostgreSQL
 se repitió sola tras la colisión inicial de DLL y pasó 2 pruebas de autosync.
-Aceptación Windows y compilación web aún en comprobación; no emitir GO productivo.
+Windows nativo pasó 2 pruebas y se inspeccionaron capturas; web compiló. La
+captura detectó además un contador duplicado (un intento sumado otra vez como
+cola): corregido, ocho regresiones UI PASS. Se repite Windows/análisis/web tras
+ese ajuste; no emitir GO productivo con controles aún pendientes.
+PR borrador #70; resultados finales en su descripción. No unir también #68:
+sus commits ya están incluidos en #70.
 
 Detalle y límites: `docs/audits/FULLPOS_INTEGRATION_REVIEW_20261210.md`.
 Inventario: `docs/audits/FULLPOS_WORKTREE_INVENTORY_20261210.md`.

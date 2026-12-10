@@ -69,6 +69,11 @@ publicarse.
 6. El test nativo de evidencia no exigía perfil de almacenamiento aislado.
    Ahora falla antes de guardar credenciales si falta perfil UAT, prefijo de
    almacenamiento, destino API loopback o raíz temporal propia.
+7. La captura real Windows mostró un cobro contado dos veces en «requieren
+   atención»: el contador sumaba el intento y las estadísticas de la misma cola.
+   Ahora cuenta identidades únicas de acciones y revisiones, sin cambiar ni
+   borrar operaciones. Ocho pruebas de la pantalla pasan con la regresión del
+   contador; el test Windows exige también una sola incidencia tras reabrir SQLite.
 
 Se añade una prueba HTTP real con dos dispositivos lógicos de una empresa y otra
 empresa: concurrencia al crear la fila, lectura por la ruta literal, PUT antiguo
@@ -114,6 +119,10 @@ lógicos no equivalen a usar tres dispositivos físicos.
 | Tres suites HTTP fiscales/tickets con Nest y PostgreSQL locales | 46 PASS |
 | `flutter test --no-pub --concurrency=1` (primera ejecución) | 3180 PASS, 12 omitidas, 9 fallos; no se oculta este resultado |
 | Repetición de seis archivos afectados y colindantes tras corregir el ticket vacío | 82 PASS, incluidos mayoreo, editor móvil, auditoría SQLite y restauración de tickets |
+| Pantalla de recuperación, tras corregir el contador duplicado | 8 PASS, incluidas anchuras 320/390/1280 |
+| Flutter→HTTP→Nest→PostgreSQL, sincronización automática real | 2 PASS |
+| Windows nativo con API local y perfil temporal | 2 PASS; capturas inspeccionadas. Se repite tras el último ajuste del contador |
+| `flutter build web --release --no-pub` contra API loopback | PASS; repetición final tras el contador en curso |
 | Análisis Flutter posterior | Un aviso de documentación del test nativo; corregido, pendiente repetición final |
 | Web: `npm test`, `npm run check`, `npm run build` | 27 PASS; Astro sin errores ni avisos; build PASS |
 | `node --test website/tests/desktop-updater-proxy.mjs` | 1 PASS, aceptación del proxy en Docker |
@@ -122,7 +131,14 @@ lógicos no equivalen a usar tres dispositivos físicos.
 
 La primera prueba Flutter de autosincronización HTTP chocó con otra ejecución
 Flutter al preparar una DLL SQLite; no alcanzó a ejecutar el escenario. Se
-repite secuencialmente, sin modificar el producto para ocultar el fallo.
+repitió secuencialmente y pasó. Windows compiló, pero inicialmente Flutter buscó
+el nombre UAT mientras CMake había generado el normal. Se repitió usando
+`FULLPOS_WINDOWS_CHANNEL=uat-mayoreo` y almacenamiento temporal separado: 2 PASS.
+No se cambió CMake ni la identidad productiva para ocultar el fallo.
+
+PR de integración: https://github.com/JUNIORPRUEVA/DaleVenta_POS/pull/70 (borrador).
+Las actualizaciones de resultados y controles del HEAD final se publican en la
+descripción del PR; este documento conserva el checkpoint de validación local.
 
 La fusión de tickets no introduce bloqueo de edición ni una reserva distribuida
 de cobro del mismo ticket entre dos cajas. Evita perder tickets distintos y
