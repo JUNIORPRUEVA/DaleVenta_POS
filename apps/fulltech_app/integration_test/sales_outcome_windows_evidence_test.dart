@@ -105,7 +105,8 @@ void main() {
     await OfflineStore.instance.closeForTesting();
 
     final headers = await ClientTelemetryHeaders.instance.headers();
-    dio = Dio(BaseOptions(baseUrl: 'http://${api.host}:${api.port}', headers: headers));
+    dio = Dio(BaseOptions(baseUrl: 'http://${api.host}:${api.port}', headers: headers,
+      connectTimeout: const Duration(seconds: 5), receiveTimeout: const Duration(seconds: 10)));
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final random = Random.secure();
     final password = base64UrlEncode(
@@ -301,10 +302,27 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(SaleAttemptRecoveryScreen)),
     );
-    final obligations = await tester.runAsync(
-      () => container.read(reconciliationObligationsProvider(companyId).future),
-    );
-    expect(obligations, isEmpty);
+    final provider = reconciliationObligationsProvider(companyId);
+    // Keep autoDispose alive and observe the current generation: _load may
+    // invalidate a previous .future while the screen finishes initializing.
+    final subscription = container.listen(provider, (_, _) {});
+    List<ReconciliationObligation>? obligations;
+    try {
+      for (var frame = 0; frame < 200; frame++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+        final state = container.read(provider);
+        expect(state.hasError, isFalse, reason: 'La consulta HTTP local de conciliación debe responder sin errores');
+        if (state.hasValue) {
+          obligations = state.requireValue;
+          break;
+        }
+      }
+      expect(obligations, isNotNull, reason: 'La API local debe responder dentro del ensayo acotado');
+      expect(obligations, isEmpty);
+    } finally {
+      subscription.close();
+    }
     await pumpFrames(tester);
     expect(find.text('Conciliación no disponible ahora'), findsNothing);
     expect(find.text('1 requieren atención'), findsOneWidget);

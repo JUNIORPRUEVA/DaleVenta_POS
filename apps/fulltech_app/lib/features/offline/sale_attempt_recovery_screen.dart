@@ -305,7 +305,9 @@ class _SaleAttemptRecoveryScreenState
     if (!mounted) return;
     setState(() => _busy.add(action.id));
     try {
-      if (user?.role != 'ADMIN' || user?.id != action.userId || user?.companyId != action.companyId) return;
+      if (user?.role != 'ADMIN' || user?.id != action.userId || user?.companyId != action.companyId) {
+        throw ApiException('La sesión cambió. Abre la operación con su cuenta original.');
+      }
       if (decision == SaleAttemptDecision.manualNotPerformed) {
         final proof = await ref.read(saleAttemptReconcilerProvider).verifyThoroughly(action);
         if (proof?.status != SaleAttemptReconciliationStatus.notFound &&
@@ -350,16 +352,15 @@ class _SaleAttemptRecoveryScreenState
         title = 'Revisión pendiente';
         body = moneyReceived
             ? 'No se pudo guardar la declaración. El cobro sigue pendiente; no lo repitas.'
-            : 'Decisión guardada. El cobro aún necesita revisión.';
+            : 'No se pudo completar la revisión. El cobro sigue guardado; verifica otra vez antes de repetirlo.';
       }
       await _showInfo(title: title, body: body);
     } catch (error) {
       if (!mounted) return;
       await _showInfo(
         title: 'No se pudo cerrar la incidencia',
-        body:
-            'El intento sigue intacto. Pide ayuda a soporte antes de cobrar de '
-            'nuevo este contenido.',
+        body: userSafeErrorMessage(error,
+          fallback: 'El intento sigue intacto. Vuelve a verificar cuando haya conexión antes de cobrar de nuevo.'),
       );
     } finally {
       if (mounted) setState(() => _busy.remove(action.id));
@@ -369,9 +370,14 @@ class _SaleAttemptRecoveryScreenState
   Future<String?> _askNote(SaleAttemptDecision decision) async {
     final controller = TextEditingController();
     final isNotPerformed = decision == SaleAttemptDecision.manualNotPerformed;
-    final result = await showDialog<String>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<String>(
       context: context,
       barrierDismissible: false,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierColor: DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
+      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
       builder: (dialogContext) => AlertDialog(
         title: Text(
           isNotPerformed
@@ -425,9 +431,15 @@ class _SaleAttemptRecoveryScreenState
         ],
       ),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    controller.dispose();
-    return result;
+    try {
+      final result = await navigator.push(route);
+      // The popped result arrives before the closing animation removes fields.
+      // Wait for that removal rather than guessing a duration on slower devices.
+      await route.completed;
+      return result;
+    } finally {
+      controller.dispose();
+    }
   }
 
   Future<void> _showNewSaleGuidance(PendingSyncAction action) async {
@@ -541,15 +553,6 @@ class _SaleAttemptRecoveryScreenState
       if (!recoverySaleItemsAreValid(action)) {
         throw ApiException('Faltan artículos o hay cantidades inválidas. No se preparó otro cobro; conserva el pendiente.');
       }
-      if (fingerprint.isNotEmpty) {
-        await OfflineStore.instance.grantSameCartOverride(
-        companyId: action.companyId ?? '',
-        operationFingerprint: fingerprint,
-        actorUserId: user?.id,
-        actorRole: user?.role,
-        note: 'Autorización de venta nueva independiente',
-      );
-      }
       await ref
           .read(saleAttemptReconcilerProvider)
           .resolveManually(
@@ -560,12 +563,24 @@ class _SaleAttemptRecoveryScreenState
             note: 'Autorización de venta nueva independiente',
           );
       if (!mounted) return;
+      // Never leave a usable override if its audit could not be persisted.
+      final currentUser = await ref.read(tokenStorageProvider).getUserSnapshot();
+      if (!mounted) return;
+      if (currentUser?.role != 'ADMIN' || currentUser?.companyId != action.companyId || currentUser?.id != action.userId) {
+        throw ApiException('La sesión cambió. Abre la operación con su cuenta original.');
+      }
+      if (fingerprint.isNotEmpty) {
+        await OfflineStore.instance.grantSameCartOverride(
+          companyId: action.companyId ?? '', operationFingerprint: fingerprint,
+          actorUserId: currentUser?.id, actorRole: currentUser?.role,
+          note: 'Autorización de venta nueva independiente');
+      }
       await _load();
       if (!mounted) return;
       ref.read(recoverySaleDraftProvider.notifier).state = action;
       final router = GoRouter.maybeOf(context);
       if (router != null) {
-        Navigator.of(context).pop();
+        if (Navigator.of(context).canPop()) Navigator.of(context).pop();
         router.go(Routes.cotizaciones);
       } else {
         await Navigator.of(context).push<void>(MaterialPageRoute(
@@ -1123,9 +1138,9 @@ class _ErrorCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.errorSoft,
+        color: AppColors.warningSoft,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.errorBorder),
+        border: Border.all(color: AppColors.warningBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

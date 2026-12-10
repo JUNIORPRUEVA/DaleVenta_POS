@@ -20,6 +20,7 @@ import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
+import 'package:daleventa_pos/core/theme/app_colors.dart';
 import 'package:daleventa_pos/core/widgets/branded_menu_button.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_repository.dart';
@@ -261,8 +262,7 @@ Future<void> _pumpScreen(
       dioProvider.overrideWithValue(dio),
       if (ticketsRepository != null)
         openSalesTicketsRepositoryProvider.overrideWithValue(ticketsRepository),
-      if (ticketsRepository != null)
-        businessRulesRepositoryProvider.overrideWithValue(BusinessRulesRepository(_EmptyManual())),
+      businessRulesRepositoryProvider.overrideWithValue(BusinessRulesRepository(_EmptyManual())),
       cashRepositoryProvider.overrideWithValue(_OpenCash(open: cashOpen, gate: cashGate, load: loadCash)),
       tokenStorageProvider.overrideWithValue(_MemoryStorage()),
       authSessionEventsProvider.overrideWith((_) => AuthSessionEvents()),
@@ -537,6 +537,8 @@ void main() {
     check.completeError(ApiException('No se pudo consultar el turno.'));
     for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
     expect(find.text('No se pudo consultar el turno.'), findsOneWidget);
+    expect(tester.widget<SalesNoticeToast>(find.byType(SalesNoticeToast)).accent, AppColors.warning);
+    await _savePhonePreview(tester, 'checkout-warning');
     expect(find.text('Cobrar y facturar'), findsNothing);
     delayed = false;
     await tester.tap(find.text('Cobrar'));

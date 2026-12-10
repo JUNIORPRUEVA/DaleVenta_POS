@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:daleventa_pos/core/auth/auth_repository.dart';
+import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/auth/token_storage.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
@@ -9,6 +11,10 @@ import 'package:daleventa_pos/core/offline/pending_sync_action.dart';
 import 'package:daleventa_pos/core/offline/sale_attempt_audit.dart';
 import 'package:daleventa_pos/core/offline/sale_attempt_reconciliation.dart';
 import 'package:daleventa_pos/core/offline/sale_attempt_reconciliation_providers.dart';
+import 'package:daleventa_pos/core/offline/recovery_review_repository.dart';
+import 'package:daleventa_pos/core/offline/recovery_sale_draft.dart';
+import 'package:dio/dio.dart';
+import 'package:go_router/go_router.dart';
 import 'package:daleventa_pos/features/offline/reconciliation_obligations_panel.dart';
 import 'package:daleventa_pos/features/offline/sale_attempt_recovery_screen.dart';
 import 'package:daleventa_pos/features/offline/recovery_reviews_panel.dart';
@@ -25,6 +31,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 ///
 /// No usa mocks de la base: escribe el intento, abre la pantalla, pulsa los
 /// botones de verdad y comprueba el estado final en disco.
+/// Las respuestas HTTP se simulan; no se opera una empresa real.
 class _FakeTokenStorage extends TokenStorage {
   _FakeTokenStorage(this.user);
 
@@ -37,6 +44,38 @@ class _FakeTokenStorage extends TokenStorage {
 const _company = 'company-a';
 const _userId = 'user-a';
 const _requestId = 'req-e2e-1';
+
+class _Auth extends AuthController {
+  _Auth(super.ref, UserModel user) {
+    state = AuthState(initialized: true, isAuthenticated: true, user: user);
+  }
+}
+
+class _ReviewApi implements HttpClientAdapter {
+  bool failDecision = false;
+  final paths = <String>[];
+  Map<String, dynamic> review = {};
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? stream,
+      Future<void>? cancelFuture) async {
+    paths.add(options.path);
+    if (options.path == '/recovery/reviews') {
+      review = {...Map<String, dynamic>.from(options.data as Map),
+        'id': 'review-test', 'companyId': _company, 'sourceUserId': _userId,
+        'status': 'OPEN', 'version': 1, 'financiallyConfirmed': false};
+    } else if (options.path == '/recovery/reviews/review-test/decision') {
+      if (failDecision) return ResponseBody.fromString('{}', 503);
+      expect(options.data['decision'], 'NOT_PERFORMED');
+      review = {...review, 'status': 'RESOLVED_NOT_PERFORMED', 'version': 2};
+    } else {
+      throw StateError('Unexpected financial request: ${options.path}');
+    }
+    return ResponseBody.fromString(jsonEncode(review), 200,
+      headers: {Headers.contentTypeHeader: ['application/json']});
+  }
+  @override
+  void close({bool force = false}) {}
+}
 
 UserModel _user({String role = 'ADMIN'}) => UserModel(
   id: _userId,
@@ -90,8 +129,8 @@ void main() {
     }
   });
 
-  Future<void> seedAttempt() async {
-    final now = DateTime.utc(2026, 10, 7, 21, 26);
+  Future<void> seedAttempt({double amount = 1305, bool fiscal = false, bool recent = false}) async {
+    final now = recent ? DateTime.now().toUtc() : DateTime.utc(2026, 10, 7, 21, 26);
     await OfflineStore.instance.reserveRemoteSaleAttempt(
       PendingSyncAction(
         id: 'sales.attempt:$_requestId',
@@ -102,15 +141,18 @@ void main() {
         idempotencyKey: _requestId,
         entityId: _requestId,
         operationFingerprint: 'huella-e2e',
-        payload: const {
-          'expectedTotalSold': 1305.0,
-          'paymentMethod': 'cash',
+        payload: {
+          'expectedTotalSold': amount,
+          'paymentMethod': fiscal ? 'transfer' : 'cash',
+          if (fiscal) ...{'fiscalVoucherType': 'E31',
+            'fiscalCustomerTaxId': '101000001', 'fiscalCustomerName': 'Cliente ficticio'},
           'items': [
             {
-              'productId': 'p-1',
+              'productId': fiscal ? '' : 'p-1',
               'productName': 'Funda UAT',
               'qty': 1,
-              'priceSoldUnit': 1305.0,
+              'priceSoldUnit': amount,
+              if (fiscal) 'manualItemType': 'SERVICE',
             },
           ],
         },
@@ -124,6 +166,7 @@ void main() {
 
   SaleAttemptReconciler buildReconciler({
     required Map<String, dynamic>? Function(String id) response,
+    bool failAuthorizationAudit = false,
   }) {
     SaleAttemptAuditEntry entry({
       required PendingSyncAction action,
@@ -167,6 +210,9 @@ void main() {
             actorRole,
             note,
           }) async {
+            if (failAuthorizationAudit && decision == SaleAttemptDecision.manualAuthorizedNewSale) {
+              throw StateError('Synthetic audit storage failure');
+            }
             await OfflineStore.instance.appendSaleAttemptAudit(
               entry(
                 action: action,
@@ -209,9 +255,12 @@ void main() {
     );
   }
 
-  Widget app(SaleAttemptReconciler reconciler, {String role = 'ADMIN'}) {
+  Widget app(SaleAttemptReconciler reconciler, {String role = 'ADMIN',
+      RecoveryReviewRepository? repository, GoRouter? router}) {
     return ProviderScope(
       overrides: [
+        authStateProvider.overrideWith((ref) => _Auth(ref, _user(role: role))),
+        if (repository != null) recoveryReviewRepositoryProvider.overrideWithValue(repository),
         recoveryReviewsProvider.overrideWith(
           (ref) async => <Map<String, dynamic>>[],
         ),
@@ -222,7 +271,7 @@ void main() {
           (ref, companyId) async => const <ReconciliationObligation>[],
         ),
       ],
-      child: MaterialApp(
+      child: router != null ? MaterialApp.router(theme: AppTheme.light, routerConfig: router) : MaterialApp(
         theme: AppTheme.light,
         home: const SaleAttemptRecoveryScreen(),
       ),
@@ -234,10 +283,11 @@ void main() {
   /// simulada, la carga se queda pendiente para siempre).
   Future<void> mount(
     WidgetTester tester,
-    SaleAttemptReconciler reconciler,
-  ) async {
+    SaleAttemptReconciler reconciler, {
+    RecoveryReviewRepository? repository, GoRouter? router,
+  }) async {
     await tester.runAsync(() async {
-      await tester.pumpWidget(app(reconciler));
+      await tester.pumpWidget(app(reconciler, repository: repository, router: router));
       await Future<void>.delayed(const Duration(milliseconds: 600));
     });
     await tester.pump();
@@ -259,8 +309,12 @@ void main() {
     await tester.runAsync(() async {
       // `textContaining`: algunos botones añaden contadores («Historial (1)»).
       await tester.tap(target);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
     });
+    // Advance route transitions before the note dialog disposes its controller.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }
@@ -389,6 +443,170 @@ void main() {
     );
     expect(audit!.single.decision, SaleAttemptDecision.keptInconclusive);
   });
+
+  Map<String, dynamic> notFound(String id) => {
+    'status': 'NOT_FOUND', 'clientRequestId': id, 'retryAllowed': false,
+    'assertsPaymentReceived': false, 'guidance': 'NOT_REGISTERED',
+    'voided': false, 'sale': null, 'movement': null,
+  };
+
+  Future<void> showResolutionButtons(WidgetTester tester) async {
+    await tapAndSettle(tester, 'Verificar ahora');
+    await tapAndSettle(tester, 'Entendido');
+    expect(find.text('Eliminar pendiente'), findsOneWidget);
+  }
+
+  PendingSyncAction anotherAttempt(PendingSyncAction original, String key) => PendingSyncAction(
+    id: 'sales.attempt:$key', type: original.type, scope: original.scope,
+    companyId: original.companyId, userId: original.userId,
+    idempotencyKey: key, entityId: key, operationFingerprint: original.operationFingerprint,
+    payload: original.payload, status: 'requires_action', attempts: 0,
+    createdAt: DateTime.now().toUtc(), updatedAt: DateTime.now().toUtc());
+
+  for (final firstFails in [false, true]) {
+    testWidgets('delete pending closes the company case and releases the cart (retry=$firstFails)', (tester) async {
+      await tester.runAsync(() => seedAttempt(recent: true));
+      final api = _ReviewApi()..failDecision = firstFails;
+      final dio = Dio()..httpClientAdapter = api;
+      final repository = RecoveryReviewRepository(dio, OfflineStore.instance,
+        tokenStorage: _FakeTokenStorage(_user()));
+      await mount(tester, buildReconciler(response: notFound), repository: repository);
+      await showResolutionButtons(tester);
+      for (var step = 0; step < (firstFails ? 2 : 1); step++) {
+        await tapAndSettle(tester, 'Eliminar pendiente');
+        await tester.enterText(find.byType(TextField).last, 'El cliente confirmó que no se realizó el cobro.');
+        if (!firstFails) {
+          await tester.pump();
+          await tester.ensureVisible(find.text('Guardar declaración'));
+          expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Guardar declaración')).onPressed, isNotNull);
+          // Simulate a slow frame while the note dialog closes. Its text
+          // controller must remain alive until the route actually disappears.
+          await tester.runAsync(() async {
+            await tester.tap(find.text('Guardar declaración'));
+            await Future<void>.delayed(const Duration(milliseconds: 600));
+          });
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+          await tester.pump();
+          for (var frame = 0; frame < 30 && find.text('Revisión finalizada').evaluate().isEmpty; frame++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+          }
+          expect(tester.takeException(), isNull);
+        } else {
+          await tapAndSettle(tester, 'Guardar declaración');
+        }
+        if (firstFails && step == 0) {
+          expect(find.text('No se pudo cerrar la incidencia'), findsOneWidget);
+          final pending = await tester.runAsync(() => OfflineStore.instance.listUnresolvedSaleAttempts(companyId: _company, userId: _userId));
+          expect(pending, hasLength(1));
+          api.failDecision = false;
+          await tapAndSettle(tester, 'Entendido');
+        }
+      }
+      expect(find.text('Revisión finalizada'), findsOneWidget);
+      await tapAndSettle(tester, 'Entendido');
+      expect(find.text('Todo en orden'), findsOneWidget);
+      final saved = await tester.runAsync(() => OfflineStore.instance.listPendingActions(companyId: _company, userId: _userId, limit: null));
+      expect(saved!.single.status, 'review_resolved');
+      expect(saved.single.payload['recoveryReviewStatus'], 'RESOLVED_NOT_PERFORMED');
+      await tester.runAsync(() => OfflineStore.instance.reserveRemoteSaleAttempt(anotherAttempt(saved.single, 'new-request')));
+      expect(api.paths.every((path) => path.startsWith('/recovery/reviews')), isTrue);
+      final audit = await tester.runAsync(() => OfflineStore.instance.listSaleAttemptAudit(companyId: _company));
+      expect(audit!.any((entry) => entry.decision == SaleAttemptDecision.manualNotPerformed), isTrue);
+      dio.close(force: true);
+    });
+  }
+
+  for (final scenario in [(failAudit: false, pushed: false), (failAudit: false, pushed: true), (failAudit: true, pushed: true)]) {
+    final failAudit = scenario.failAudit;
+    testWidgets('prepare another fiscal sale requires durable authorization (audit failure=$failAudit, pushed=${scenario.pushed})', (tester) async {
+      await tester.runAsync(() => seedAttempt(amount: 23300, fiscal: true, recent: true));
+      final router = GoRouter(initialLocation: scenario.pushed ? '/cotizaciones' : '/recovery', routes: [
+        GoRoute(path: '/recovery', builder: (_, _) => const SaleAttemptRecoveryScreen()),
+        GoRoute(path: '/cotizaciones', builder: (context, _) => Scaffold(body: Column(children: [
+          const Text('Draft preparado'),
+          TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+            builder: (_) => const SaleAttemptRecoveryScreen())), child: const Text('Abrir recuperación')),
+        ]))),
+      ]);
+      await mount(tester, buildReconciler(response: notFound, failAuthorizationAudit: failAudit), router: router);
+      if (scenario.pushed) {
+        // The pushed screen must also start SQLite futures in the real zone.
+        await tester.runAsync(() async {
+          await tester.tap(find.text('Abrir recuperación'));
+          await tester.pump();
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        });
+        await tester.pump(const Duration(milliseconds: 400));
+      }
+      await showResolutionButtons(tester);
+      await tapAndSettle(tester, 'Hacer el cobro de nuevo');
+      await tapAndSettle(tester, 'Autorizar venta nueva');
+      if (!failAudit) await tester.pumpAndSettle();
+      final pending = await tester.runAsync(() => OfflineStore.instance.listUnresolvedSaleAttempts(companyId: _company, userId: _userId));
+      expect(pending, hasLength(1), reason: 'Authorizing a separate sale must retain the original evidence');
+      final another = anotherAttempt(pending!.single, 'new-request');
+      if (failAudit) {
+        expect(find.text('No se pudo autorizar'), findsOneWidget);
+        expect(find.text('Draft preparado'), findsNothing);
+        await tester.runAsync(() async {
+          await expectLater(OfflineStore.instance.reserveRemoteSaleAttempt(another), throwsStateError);
+        });
+      } else {
+        expect(find.text('Draft preparado'), findsOneWidget);
+        expect(find.byType(SaleAttemptRecoveryScreen), findsNothing);
+        final container = ProviderScope.containerOf(tester.element(find.text('Draft preparado')));
+        final draft = container.read(recoverySaleDraftProvider);
+        expect(draft!.payload['fiscalVoucherType'], 'E31');
+        expect(draft.payload['paymentMethod'], 'transfer');
+        expect(draft.payload['expectedTotalSold'], 23300);
+        expect(draft.payload['fiscalCustomerTaxId'], '101000001');
+        expect((draft.payload['items'] as List).single['manualItemType'], 'SERVICE');
+        await tester.runAsync(() => OfflineStore.instance.reserveRemoteSaleAttempt(another));
+        await tester.runAsync(() async {
+          await expectLater(OfflineStore.instance.reserveRemoteSaleAttempt(anotherAttempt(another, 'third-request')), throwsStateError);
+        });
+      }
+      await tester.pumpWidget(const SizedBox());
+      router.dispose();
+    });
+  }
+
+  for (final newSale in [false, true]) {
+    testWidgets('a sale confirmed during manual review cannot be discarded or charged again (new=$newSale)', (tester) async {
+      await tester.runAsync(() => seedAttempt(recent: true));
+      var registered = false;
+      final reconciler = buildReconciler(response: (id) => registered ? {
+        'status': 'CONFIRMED', 'clientRequestId': id, 'matchesExpected': true,
+        'guidance': 'ALREADY_REGISTERED', 'voided': false,
+        'sale': {'id': 'confirmed-sale', 'totalSold': 1305}, 'movement': null,
+      } : notFound(id));
+      final api = _ReviewApi();
+      final dio = Dio()..httpClientAdapter = api;
+      await mount(tester, reconciler, repository: RecoveryReviewRepository(dio, OfflineStore.instance,
+        tokenStorage: _FakeTokenStorage(_user())));
+      await showResolutionButtons(tester);
+      registered = true;
+      await tapAndSettle(tester, newSale ? 'Hacer el cobro de nuevo' : 'Eliminar pendiente');
+      if (newSale) {
+        await tapAndSettle(tester, 'Autorizar venta nueva');
+      } else {
+        await tester.enterText(find.byType(TextField).last, 'No se recibió dinero, comprobar primero.');
+        await tapAndSettle(tester, 'Guardar declaración');
+      }
+      expect(find.textContaining('La venta ya está registrada'), findsOneWidget);
+      expect(api.paths, isEmpty, reason: 'Never declare a registered payment absent');
+      final container = ProviderScope.containerOf(tester.element(find.byType(SaleAttemptRecoveryScreen)));
+      expect(container.read(recoverySaleDraftProvider), isNull);
+      final audit = await tester.runAsync(() => OfflineStore.instance.listSaleAttemptAudit(companyId: _company));
+      expect(audit!.any((entry) => entry.decision == SaleAttemptDecision.autoConfirmed), isTrue);
+      expect(audit.any((entry) => entry.decision == SaleAttemptDecision.manualNotPerformed ||
+        entry.decision == SaleAttemptDecision.manualAuthorizedNewSale), isFalse);
+      dio.close(force: true);
+    });
+  }
 
   testWidgets('el historial sobrevive al reinicio de la aplicación', (
     tester,

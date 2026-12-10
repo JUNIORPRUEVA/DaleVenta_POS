@@ -7899,7 +7899,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         _showSalesNotice(title: 'No se pudo completar',
           message: userSafeErrorMessage(error,
             fallback: 'No se pudo comprobar la caja. Conserva el ticket y vuelve a intentar.'),
-          icon: Icons.error_outline_rounded, accent: const Color(0xFFDC2626));
+          icon: Icons.info_outline_rounded, accent: AppColors.warning);
       }
     } finally {
       if (mounted) {
@@ -8162,8 +8162,8 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
           fallback:
               'No pudimos confirmar el resultado del cobro. Revisa el historial con el encargado antes de volver a cobrar.',
         ),
-        icon: Icons.error_outline_rounded,
-        accent: const Color(0xFFDC2626),
+        icon: Icons.info_outline_rounded,
+        accent: AppColors.warning,
       );
       return;
     }
