@@ -9,6 +9,7 @@ import { AuthGuard } from "@nestjs/passport";
 import { ROLES_KEY } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { AppUpdateReleasesController } from "./app-update-releases.controller";
+import { AppReleasePublisherGuard } from "./app-release-publisher.guard";
 import { AppUpdatesService } from "./app-updates.service";
 
 const validSha = "b".repeat(64);
@@ -508,7 +509,7 @@ describe("App release administration", () => {
     const guards = Reflect.getMetadata(GUARDS_METADATA, AppUpdateReleasesController);
     const roles = Reflect.getMetadata(ROLES_KEY, AppUpdateReleasesController);
 
-    expect(guards).toEqual(expect.arrayContaining([expect.any(Function), RolesGuard]));
+    expect(guards).toEqual([AuthGuard("jwt"), RolesGuard, AppReleasePublisherGuard]);
     expect(guards[0]).toBe(AuthGuard("jwt"));
     expect(roles).toEqual([Role.ADMIN]);
   });

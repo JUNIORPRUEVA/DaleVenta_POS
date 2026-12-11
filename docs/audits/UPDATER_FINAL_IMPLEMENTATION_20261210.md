@@ -141,7 +141,21 @@ como fallos de red. No se modificó ninguno de esos registros.
   anterior a este último ajuste; la regresión completa del updater, arranque,
   ciclo de vida, Guardian, Windows nativo, análisis y web se repiten después.
 
-## Hallazgo de autorización separado, pendiente de decisión del propietario
+## Hallazgo de autorización: corrección local autorizada
+
+Actualización de cierre: el propietario autorizó expresamente esta corrección,
+tras aclarar que publicar versiones globales es distinto de instalarlas.
+Se añadió AppReleasePublisherGuard a todas las rutas de administración global,
+conservando JWT y ADMIN y exigiendo coincidencia exacta con
+APP_RELEASE_PUBLISHER_USER_IDS. La lista vacía o con comodín falla de forma
+cerrada. No se infieren identidades ni se modifica el manifiesto público.
+Las 76 pruebas enfocadas (incluido HTTP con JWT firmado) y las 3343 pruebas
+backend aprobadas verifican la protección; detalles de configuración y rollout
+en UPDATER_PUBLISHER_AND_FINAL_PR_20261210.md. La cuenta productiva autorizada
+se confirma con el dueño antes de preparar su configuración, nunca por suposición.
+
+El texto siguiente conserva el hallazgo y la propuesta originales como evidencia
+de por qué se solicitó la autorización; ya no describe una decisión sin respuesta.
 
 La revisión final encontró que `AppUpdateReleasesController` exige JWT y rol
 ADMIN, sin distinguir un administrador de negocio de un publicador de versiones
@@ -182,8 +196,10 @@ se restauraron al contenido inicial. No se modificó ninguna pantalla del POS.
 ## Estado de entrega y siguiente puerta
 
 La implementación del updater tiene evidencia local funcional y de regresión.
-Se mantiene **NO-GO para publicación productiva** mientras esté pendiente la
-decisión sobre el control de publicadores globales descrito arriba. El trabajo
+Se mantiene **NO-GO para publicación productiva** hasta validar CI del candidato
+completo y sus prerrequisitos productivos. El control de publicadores globales
+ya fue autorizado y corregido localmente; su configuración aún debe prepararse
+con la cuenta expresamente indicada por el propietario. El trabajo
 no se presenta como desplegado ni como garantía de que desaparezca una avería
 real de DNS, antivirus o permisos en equipos que no se pudieron inspeccionar.
 
