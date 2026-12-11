@@ -339,9 +339,45 @@ bool shouldShowBillingItbis({
 }
 
 @visibleForTesting
-void submitMobileExternalItemDialog(BuildContext context) {
+String? mobileExternalItemInputError({
+  required String name,
+  required double? qty,
+  required UnitOfMeasureModel unit,
+  required double? unitPrice,
+  required double? externalCost,
+  required bool costProvided,
+}) {
+  if (name.trim().isEmpty) return 'Completa el nombre del producto o servicio.';
+  if (qty == null || !qty.isFinite || qty <= 0) {
+    return 'La cantidad debe ser mayor que cero.';
+  }
+  final quantityError = validateQuantityForUnit(qty, unit: unit);
+  if (quantityError != null) return quantityError;
+  if (unitPrice == null || !unitPrice.isFinite || unitPrice < 0 ||
+      !(qty * unitPrice).isFinite) {
+    return 'Introduce un precio unitario válido, igual o mayor que cero.';
+  }
+  if (costProvided && (externalCost == null || !externalCost.isFinite ||
+      externalCost < 0 || !(qty * externalCost).isFinite)) {
+    return 'Introduce un costo unitario válido, igual o mayor que cero.';
+  }
+  return null;
+}
+
+@visibleForTesting
+bool submitMobileExternalItemDialog(BuildContext context, {
+  String? Function()? validate,
+  ValueChanged<String>? onInvalid,
+}) {
+  if (validate != null && ModalRoute.of(context)?.isCurrent != true) return false;
+  final error = validate?.call();
+  if (error != null) {
+    onInvalid?.call(error);
+    return false;
+  }
   FocusScope.of(context).unfocus();
   Navigator.pop(context, true);
+  return true;
 }
 
 /// Envuelve el contenido de la pantalla con el scope de atajos de Windows.
@@ -475,6 +511,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   int _salesNoticeCount = 0;
   bool _restoringEditorDraft = false;
   bool _mobileActionsDrawerOpen = false;
+  bool _phoneQuickSaleOpen = false;
   bool _mobileActionsSwipeTriggered = false;
   double _mobileActionsSwipeDx = 0;
   // Caché del valor de productTaxUiConfigProvider para que los getters fiscales
@@ -3693,7 +3730,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                       ),
                                       const SizedBox(height: 11),
                                     ],
-                                    actionTile(
+                                    if (!phone) actionTile(
                                       icon: Icons.storefront_outlined,
                                       title: 'Venta rápida',
                                       subtitle: 'Cobro rápido',
@@ -4650,6 +4687,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     });
   }
 
+  Future<void> _openPhoneQuickSale() async {
+    if (_phoneQuickSaleOpen) return;
+    _phoneQuickSaleOpen = true;
+    try {
+      await _openExternalItemDialog();
+    } finally {
+      _phoneQuickSaleOpen = false;
+    }
+  }
+
   Future<void> _openExternalItemDialog({int? editIndex}) async {
     final editingItem =
         editIndex != null &&
@@ -4696,10 +4743,33 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     );
     final isAdmin = ref.read(authStateProvider).user?.appRole == AppRole.admin;
 
+    final phone = usesNativePhoneLayout(context);
+    String? mobileError;
+    var mobileSubmitted = false;
+    ModalRoute<bool>? mobileRoute;
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) {
+          if (phone) mobileRoute = ModalRoute.of<bool>(dialogContext);
+          void submit() {
+            if (phone && mobileSubmitted) return;
+            final accepted = submitMobileExternalItemDialog(
+              dialogContext,
+              validate: phone ? () => mobileExternalItemInputError(
+                name: nameCtrl.text,
+                qty: _parseAccountingInput(qtyCtrl.text),
+                unit: selectedUnit,
+                unitPrice: _parseAccountingInput(priceCtrl.text),
+                externalCost: _parseAccountingInput(costCtrl.text),
+                costProvided: costCtrl.text.trim().isNotEmpty,
+              ) : null,
+              onInvalid: (error) => setDialogState(() => mobileError = error),
+            );
+            if (phone && accepted) mobileSubmitted = true;
+          }
+
           InputDecoration decoration(String label, {String? hint}) {
             return InputDecoration(
               labelText: label,
@@ -4873,8 +4943,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                       ),
                       textInputAction: TextInputAction.done,
                       onChanged: (_) => setDialogState(() {}),
-                      onSubmitted: (_) =>
-                          submitMobileExternalItemDialog(dialogContext),
+                      onSubmitted: (_) => submit(),
                       decoration: decoration('Precio unitario'),
                     ),
                     const SizedBox(height: 14),
@@ -4914,6 +4983,15 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                         ],
                       ),
                     ),
+                    if (phone && mobileError != null) ...[
+                      const SizedBox(height: 10),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(mobileError!,
+                          style: Theme.of(dialogContext).textTheme.bodySmall
+                              ?.copyWith(color: AppColors.textSecondary)),
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
@@ -4924,8 +5002,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                         ),
                         const SizedBox(width: 8),
                         FilledButton(
-                          onPressed: () =>
-                              submitMobileExternalItemDialog(dialogContext),
+                          onPressed: submit,
                           style: FilledButton.styleFrom(
                             backgroundColor: const Color(0xFF1957E6),
                             foregroundColor: Colors.white,
@@ -4959,31 +5036,39 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         : _parseAccountingInput(costCtrl.text);
     final unitPrice = _parseAccountingInput(priceCtrl.text) ?? -1;
 
-    await _disposeControllersSafely([nameCtrl, qtyCtrl, costCtrl, priceCtrl]);
-
-    if (ok != true) return;
-
-    if (!_validateExternalItemInput(
-      name: name,
-      qty: qty,
-      unit: selectedUnit,
-      unitPrice: unitPrice,
-      externalCost: externalCost,
-    )) {
-      if (!mounted) return;
-      _showExternalItemInputNotice();
-      return;
+    if (!phone) {
+      await _disposeControllersSafely([nameCtrl, qtyCtrl, costCtrl, priceCtrl]);
     }
 
-    _commitExternalItem(
-      name: name,
-      manualItemType: _ecfActive ? manualItemType : editingItem?.manualItemType,
-      qty: qty,
-      unit: selectedUnit,
-      unitPrice: unitPrice,
-      externalCost: externalCost,
-      editIndex: editIndex,
-    );
+    try {
+      if (ok != true || !mounted) return;
+
+      if (!_validateExternalItemInput(
+        name: name,
+        qty: qty,
+        unit: selectedUnit,
+        unitPrice: unitPrice,
+        externalCost: externalCost,
+      )) {
+        _showExternalItemInputNotice();
+        return;
+      }
+
+      _commitExternalItem(
+        name: name,
+        manualItemType: _ecfActive ? manualItemType : editingItem?.manualItemType,
+        qty: qty,
+        unit: selectedUnit,
+        unitPrice: unitPrice,
+        externalCost: externalCost,
+        editIndex: editIndex,
+      );
+    } finally {
+      if (phone) {
+        await mobileRoute?.completed;
+        await _disposeControllersSafely([nameCtrl, qtyCtrl, costCtrl, priceCtrl]);
+      }
+    }
   }
 
   bool _validateExternalItemInput({
@@ -8398,9 +8483,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                 ),
                               ),
                               _MobileHeaderIconButton(
-                                tooltip: 'Acciones',
-                                onPressed: _openMobileActionsDrawer,
-                                icon: const ImageIcon(
+                                tooltip: usesNativePhoneLayout(context)
+                                    ? 'Venta rápida' : 'Acciones',
+                                onPressed: usesNativePhoneLayout(context)
+                                    ? _openPhoneQuickSale
+                                    : _openMobileActionsDrawer,
+                                icon: usesNativePhoneLayout(context)
+                                    ? const MobileQuickSaleIcon(
+                                        asset: _billingMobileAppBarActionsIconAsset,
+                                      )
+                                    : const ImageIcon(
                                   AssetImage(
                                     _billingMobileAppBarActionsIconAsset,
                                   ),

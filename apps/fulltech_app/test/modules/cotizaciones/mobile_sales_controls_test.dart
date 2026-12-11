@@ -1,10 +1,26 @@
 import 'package:daleventa_pos/core/utils/native_phone_layout.dart';
+import 'package:daleventa_pos/core/theme/app_colors.dart';
 import 'package:daleventa_pos/modules/cotizaciones/presentation/widgets/mobile_sales_controls.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('quick sale keeps the lightning asset and adds a compact plus', (tester) async {
+    var taps = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: IconButton(
+      tooltip: 'Venta rápida', onPressed: () => taps++,
+      icon: const MobileQuickSaleIcon(asset: 'assets/image/billing/spark_actions.png'),
+    ))));
+    expect(tester.getSize(find.byType(MobileQuickSaleIcon)), const Size(24, 24));
+    expect(tester.widget<ImageIcon>(find.byType(ImageIcon)).image,
+      const AssetImage('assets/image/billing/spark_actions.png'));
+    expect(tester.widget<Icon>(find.byIcon(Icons.add)).color, AppColors.primary);
+    expect(find.byTooltip('Venta rápida'), findsOneWidget);
+    await tester.tap(find.byType(IconButton));
+    expect(taps, 1);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('phone variant excludes web, desktop windows and tablet layouts', (tester) async {
     for (final size in [const Size(390, 844), const Size(800, 1100), const Size(1280, 900)]) {
       tester.view.physicalSize = size;
