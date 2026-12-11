@@ -104,15 +104,15 @@ void main() {
           expect(text.toUpperCase(), contains('UNIDAD'));
           expect(
             RegExp('ITBIS').allMatches(text).length,
-            greaterThanOrEqualTo(2),
-            reason: 'El ITBIS del artículo no debe desaparecer del PDF térmico',
+            1,
+            reason: 'El ITBIS térmico se muestra una vez en los totales',
           );
           final rawLines = FullPosEscPosReceiptRenderer().previewLines(receipt);
           expect(rawLines.join(' ').toUpperCase(), contains('UNIDAD'));
           expect(
             rawLines.where((line) => line.contains('ITBIS:')).length,
-            receipt.items.length,
-            reason: 'Cada artículo electrónico conserva su ITBIS en ESC/POS',
+            0,
+            reason: 'El detalle electrónico no repite ITBIS por artículo',
           );
           expect(text.contains('S9Qvrj'), receipt.ecf!.hasStamp);
           expect(text.contains('13-11-2026 08:45:19'), receipt.ecf!.hasStamp);
