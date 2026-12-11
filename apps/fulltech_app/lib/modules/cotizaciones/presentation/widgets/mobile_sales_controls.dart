@@ -3,6 +3,37 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/widgets/square_pos_dialog.dart';
 
+class MobileQuickSaleIcon extends StatelessWidget {
+  const MobileQuickSaleIcon({super.key, required this.asset});
+
+  final String asset;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 24,
+    height: 24,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        ImageIcon(AssetImage(asset), size: 20, color: Colors.white),
+        Positioned(
+          right: 0,
+          bottom: 0,
+          child: Container(
+            width: 11,
+            height: 11,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(3),
+            ),
+            child: const Icon(Icons.add, size: 10, color: AppColors.primary),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class MobileSalesActionRow extends StatelessWidget {
   const MobileSalesActionRow({
     super.key,
