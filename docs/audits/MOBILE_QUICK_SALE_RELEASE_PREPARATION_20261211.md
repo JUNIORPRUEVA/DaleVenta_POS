@@ -48,6 +48,34 @@ laterales. Escritorio/web mantienen su acceso previo a Acciones.
 
 ## Publicación pendiente
 
+### Cierre de la primera ejecución CI
+
+La primera ejecución del PR #72 (48795891463) aprobó API, web pública,
+actualizador y GitGuardian, pero falló en dos variantes Android/iOS de
+billing_ecf_selector_visible_test.dart. El helper seguía pulsando el tooltip
+anterior del relámpago (Acciones), que ahora abre Venta rápida; también esperaba
+la fila duplicada ya retirada del panel. Se reprodujeron localmente ambos
+fallos antes de corregir la prueba (0 aprobados, 2 fallidos).
+
+La prueba ahora abre Acciones mediante MobileSalesEdgeHint, el acceso lateral
+real que conserva el usuario. Mantiene la comprobación de carritos separados,
+selector fiscal, turno, drawer, calculadora e IA; añade la comprobación del
+acceso superior de Venta rápida y ausencia de su fila duplicada. No se omitió
+ningún caso ni se alteró código productivo para esta corrección. La suite
+completa billing_ecf_selector_visible_test.dart aprobó sus 21 casos localmente.
+Evidencias: C:/t/fullpos-pr72-nav-before.log y C:/t/fullpos-pr72-nav-after.log.
+Revalidación conjunta después de corregir el acceso: flutter analyze --no-pub
+PASS sin incidencias (12.2 s) y 51 PASS en las seis suites de Venta rápida,
+controles móviles, clasificación fiscal, atajos Windows y selector/tickets.
+Logs: C:/t/fullpos-pr72-ci-fix-analyze.log y C:/t/fullpos-pr72-ci-fix-tests.log.
+
+La lectura productiva del 11/12 confirma Windows estable 1.0.9 (153),
+RUN_MIGRATIONS=false y ausencia de columna/índice/registro de la nueva migración.
+El DTO desplegado no admite posTicketId y rechaza campos desconocidos. Por eso
+no se debe publicar el cliente nuevo sobre la API antigua ni activar la API
+nueva sin coordinar la actualización de los clientes que cobran. La preparación
+local no aplicó migraciones, publicadores ni fuentes de EasyPanel.
+
 Estos cambios necesitan su PR/CI y merge antes de generar los artefactos finales.
 La compilación y aceptación nativas de iPhone siguen pendientes en Codemagic o
 un dispositivo Apple; los widgets con TargetPlatform.iOS no las sustituyen.

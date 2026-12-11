@@ -358,15 +358,20 @@ void main() {
       expect(find.byKey(const ValueKey('phone-sales-header')), findsNothing);
       expect(find.text('Comprobante'), findsNothing);
       expect(find.byType(MobileSalesProductCard), findsOneWidget);
-      Future<void> openTickets() async {
-        await tester.tap(find.byTooltip('Acciones'));
+      Future<void> openActions() async {
+        await tester.tap(find.byType(MobileSalesEdgeHint));
         for (var i = 0; i < 6; i++) {
           await tester.pump(const Duration(milliseconds: 100));
         }
+      }
+      Future<void> openTickets() async {
+        await openActions();
         await tester.tap(find.text('Tickets'));
         await tester.pumpAndSettle();
       }
       expect(find.byType(BrandedMenuButton), findsOneWidget);
+      expect(find.byTooltip('Venta rápida'), findsOneWidget);
+      expect(find.byType(MobileQuickSaleIcon), findsOneWidget);
       expect(find.text('Turno abierto'), findsOneWidget);
       expect(find.byTooltip('Escanear producto'), findsNothing);
       await tester.tap(find.byTooltip('Estado del turno'));
@@ -414,13 +419,9 @@ void main() {
       expect(find.textContaining('1 artículos'), findsOneWidget);
       await tester.tap(find.byTooltip('Cerrar tickets'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Acciones'));
-      // The existing calculator access continuously animates while this panel
-      // is open; wait for its entrance rather than for all animations to stop.
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      expect(find.byType(MobileSalesActionRow), findsNWidgets(5));
+      await openActions();
+      expect(find.byType(MobileSalesActionRow), findsNWidgets(4));
+      expect(find.text('Venta rápida'), findsNothing);
       expect(find.text('Escanear producto'), findsOneWidget);
       expect(find.byKey(const ValueKey('phone-sale-details')), findsOneWidget);
       final panel = tester.getRect(find.byKey(const ValueKey('phone-sale-details')));
@@ -440,10 +441,7 @@ void main() {
         reason: tester.widgetList<Text>(find.byType(Text)).map((text) => text.data).join(' | '));
       await tester.tap(find.byTooltip('Cerrar'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Acciones'));
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await openActions();
       expect(find.text(EcfPosFiscalMode.e32.label), findsOneWidget);
       expect(find.text('Nuevo ticket'), findsNothing);
       expect(find.byTooltip('Asistente IA'), findsOneWidget);
