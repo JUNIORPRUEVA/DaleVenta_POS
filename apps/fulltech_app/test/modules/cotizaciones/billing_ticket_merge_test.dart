@@ -29,6 +29,138 @@ Map<String, dynamic> snapshot(String? activeId, List<Map<String, dynamic>> rows)
     {'activeId': activeId, 'tickets': rows};
 
 void main() {
+  group('local empty editor tickets', () {
+    Map<String, dynamic> merge({
+      required Map<String, dynamic> remote,
+      required Map<String, dynamic> local,
+    }) => mergeBillingDraftSnapshots(
+      remote: remote,
+      local: local,
+      companyId: 'company-a',
+      retainLocalPristineTickets: true,
+      now: DateTime.utc(2026, 12, 11),
+    );
+
+    test(
+      'keeps a new empty active ticket through repeated server refreshes',
+      () {
+        final remote = snapshot('existing', [ticket('existing')]);
+        var local = snapshot('new', [
+          ticket('new', items: []),
+          ticket('existing'),
+        ]);
+        for (var i = 0; i < 3; i++) {
+          local = merge(remote: remote, local: local);
+          expect(local['activeId'], 'new');
+          expect(
+            (local['tickets'] as List).map((r) => r['id']),
+            containsAll(['new', 'existing']),
+          );
+        }
+      },
+    );
+
+    test(
+      'preserves several local empty tabs but excludes remote empty tabs',
+      () {
+        final result = merge(
+          remote: snapshot('remote-empty', [ticket('remote-empty', items: [])]),
+          local: snapshot('local-2', [
+            ticket('local-1', items: []),
+            ticket('local-2', items: []),
+          ]),
+        );
+        expect(result['activeId'], 'local-2');
+        expect(
+          (result['tickets'] as List).map((r) => r['id']),
+          unorderedEquals(['local-1', 'local-2']),
+        );
+      },
+    );
+
+    test(
+      'an explicit deletion still removes the local empty active ticket',
+      () {
+        final result = merge(
+          remote: snapshot('existing', [
+            ticket('existing'),
+            ticket('new', deletedAt: '2026-12-10T12:00:00Z'),
+          ]),
+          local: snapshot('new', [
+            ticket('new', items: []),
+            ticket('existing'),
+          ]),
+        );
+        expect(result['activeId'], 'existing');
+        expect(
+          (result['tickets'] as List)
+              .where((r) => r['id'] == 'new')
+              .single['deletedAt'],
+          isNotNull,
+        );
+      },
+    );
+
+    test(
+      'a server settlement defeats even a future dated local empty ticket',
+      () {
+        final paid = ticket('paid', deletedAt: '2026-12-10T12:00:00Z')
+          ..['closedBySale'] = true;
+        final result = merge(
+          remote: snapshot(null, [paid]),
+          local: snapshot('paid', [
+            ticket('paid', items: [], updatedAt: '2099-01-01T00:00:00Z'),
+          ]),
+        );
+        expect(result['activeId'], isNull);
+        expect((result['tickets'] as List).single['closedBySale'], isTrue);
+        expect(
+          billingTicketIsTombstone((result['tickets'] as List).single),
+          isTrue,
+        );
+      },
+    );
+
+    test('does not retain a local empty tab from another company', () {
+      final foreign = ticket('foreign', items: [])..['companyId'] = 'company-b';
+      final result = merge(
+        remote: snapshot(null, []),
+        local: snapshot('foreign', [foreign]),
+      );
+      expect(result['tickets'], isEmpty);
+      expect(result['activeId'], isNull);
+    });
+
+    test('an empty local tab becomes shared after adding content', () {
+      final initial = merge(
+        remote: snapshot(null, []),
+        local: snapshot('new', [ticket('new', items: [])]),
+      );
+      final emptyShared = mergeBillingDraftSnapshots(
+        remote: null,
+        local: initial,
+      );
+      expect(emptyShared['tickets'], isEmpty);
+      final edited = snapshot('new', [
+        ticket('new', updatedAt: '2026-12-10T12:00:00Z'),
+      ]);
+      final shared = mergeBillingDraftSnapshots(
+        remote: emptyShared,
+        local: edited,
+      );
+      final receiver = merge(
+        remote: shared,
+        local: snapshot('receiver-empty', [
+          ticket('receiver-empty', items: []),
+        ]),
+      );
+      expect(
+        (receiver['tickets'] as List).map((r) => r['id']),
+        contains('new'),
+      );
+      expect(receiver['activeId'], 'receiver-empty');
+    });
+  });
   group('mergeBillingDraftSnapshots', () {
     test('a confirmed server settlement wins over a future local edit', () {
       final paid = ticket('paid', deletedAt: '2026-12-10T10:00:00Z')

@@ -143,7 +143,11 @@ Map<String, dynamic>? selectBillingDraftSnapshotForRestore({
   // Fusión POR TICKET: cada equipo conserva lo que el otro no conoce y gana la
   // versión más reciente. Antes se elegía una lista completa, así que el equipo
   // con menos tickets borraba los de los demás dispositivos.
-  return mergeBillingDraftSnapshots(remote: remote, local: local);
+  return mergeBillingDraftSnapshots(
+    remote: remote,
+    local: local,
+    retainLocalPristineTickets: true,
+  );
 }
 
 class _QuoteTaxSummary {
@@ -1810,6 +1814,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       remote: remote,
       local: localSnapshot,
       companyId: companyId,
+      retainLocalPristineTickets: true,
     );
     final parsed = _parseTicketSnapshotRows(merged);
     if (parsed.tickets.isEmpty) {
