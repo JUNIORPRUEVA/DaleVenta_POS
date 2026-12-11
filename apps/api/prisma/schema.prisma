@@ -4095,6 +4095,7 @@ model Sale {
   terminalNameSnapshot    String?      @map("terminal_name_snapshot")
   terminalCodeSnapshot    String?      @map("terminal_code_snapshot")
   clientRequestId         String?      @map("client_request_id")
+  posTicketId             String?      @map("pos_ticket_id") @db.VarChar(128)
   sourceQuotationId       String?      @map("source_quotation_id") @db.Uuid
   refundedSaleId          String?      @map("refunded_sale_id") @db.Uuid
   saleDate                DateTime     @default(now())
@@ -4165,6 +4166,7 @@ model Sale {
   priceList       PriceList?          @relation(fields: [priceListId], references: [id], onDelete: SetNull)
 
   @@unique([companyId, clientRequestId])
+  @@unique([companyId, posTicketId], map: "sales_company_pos_ticket_key")
   @@unique([companyId, ncf])
   @@index([userId])
   @@index([customerId])

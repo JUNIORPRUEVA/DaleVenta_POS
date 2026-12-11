@@ -8,10 +8,36 @@ import '../storage/windows_product_paths.dart';
 import 'app_update_models.dart';
 
 class UpdateStateFileStore {
-  const UpdateStateFileStore({Directory? rootDirectory})
-    : _rootDirectory = rootDirectory;
+  const UpdateStateFileStore({Directory? rootDirectory,
+    Future<void> Function(File, String)? renameFile,
+    Future<void> Function(File)? deleteFile,
+    Future<void> Function(Duration)? delay,
+  }) : _rootDirectory = rootDirectory, _renameFile = renameFile,
+       _deleteFile = deleteFile, _delay = delay;
 
   final Directory? _rootDirectory;
+  final Future<void> Function(File, String)? _renameFile;
+  final Future<void> Function(File)? _deleteFile;
+  final Future<void> Function(Duration)? _delay;
+
+  Future<void> _retryFileOperation(Future<void> Function() operation) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await operation();
+        return;
+      } on FileSystemException catch (error) {
+        // Windows sharing/access errors can be transient (e.g. a file scanner).
+        // Permanent permission failures remain failures; never widen ACLs.
+        if (attempt >= 2 || ![5, 32, 33].contains(error.osError?.errorCode)) rethrow;
+        await (_delay ?? Future<void>.delayed)(Duration(milliseconds: 100 * (attempt + 1)));
+      }
+    }
+  }
+
+  Future<void> _rename(File file, String target) => _retryFileOperation(() async {
+    if (_renameFile != null) { await _renameFile(file, target); }
+    else { await file.rename(target); }
+  });
 
   Future<Directory> _root() async {
     if (_rootDirectory != null) return _rootDirectory;
@@ -121,9 +147,14 @@ class UpdateStateFileStore {
     await temp.writeAsString(jsonEncode(json), flush: true);
     final backup = File('${file.path}.bak');
     if (await file.exists()) {
-      if (await backup.exists()) await backup.delete();
-      await file.rename(backup.path);
+      if (await backup.exists()) {
+        await _retryFileOperation(() async {
+          if (_deleteFile != null) { await _deleteFile(backup); }
+          else { await backup.delete(); }
+        });
+      }
+      await _rename(file, backup.path);
     }
-    await temp.rename(file.path);
+    await _rename(temp, file.path);
   }
 }

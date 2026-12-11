@@ -67,6 +67,7 @@ class _SaleAttemptRecoveryScreenState
   List<PendingSyncAction> _queuedDeclarations = const [];
   List<PendingSyncAction> _attempts = const [];
   List<PendingSyncAction> _financialActions = const [];
+  Set<String> _attentionActionIds = const {};
   final Map<String, List<SaleAttemptAuditEntry>> _history = {};
   final Set<String> _busy = <String>{};
 
@@ -105,6 +106,7 @@ class _SaleAttemptRecoveryScreenState
           _loading = false;
           _attempts = const [];
           _financialActions = const [];
+          _attentionActionIds = const {};
           _queuedDeclarations = const [];
           _history.clear();
           _companyId = null;
@@ -161,6 +163,11 @@ class _SaleAttemptRecoveryScreenState
         _attempts = attempts;
         _pendingDeclarations = declarations.length;
         _queuedDeclarations = declarations;
+        _attentionActionIds = queued
+            .where((action) => action.status != 'review_resolved' &&
+                action.status != 'syncing' && !action.isAutomaticallyRetryable)
+            .map((action) => action.id)
+            .toSet();
         _financialActions = queued
             .where(
               (action) =>
@@ -298,7 +305,9 @@ class _SaleAttemptRecoveryScreenState
     if (!mounted) return;
     setState(() => _busy.add(action.id));
     try {
-      if (user?.role != 'ADMIN' || user?.id != action.userId || user?.companyId != action.companyId) return;
+      if (user?.role != 'ADMIN' || user?.id != action.userId || user?.companyId != action.companyId) {
+        throw ApiException('La sesión cambió. Abre la operación con su cuenta original.');
+      }
       if (decision == SaleAttemptDecision.manualNotPerformed) {
         final proof = await ref.read(saleAttemptReconcilerProvider).verifyThoroughly(action);
         if (proof?.status != SaleAttemptReconciliationStatus.notFound &&
@@ -343,16 +352,15 @@ class _SaleAttemptRecoveryScreenState
         title = 'Revisión pendiente';
         body = moneyReceived
             ? 'No se pudo guardar la declaración. El cobro sigue pendiente; no lo repitas.'
-            : 'Decisión guardada. El cobro aún necesita revisión.';
+            : 'No se pudo completar la revisión. El cobro sigue guardado; verifica otra vez antes de repetirlo.';
       }
       await _showInfo(title: title, body: body);
     } catch (error) {
       if (!mounted) return;
       await _showInfo(
         title: 'No se pudo cerrar la incidencia',
-        body:
-            'El intento sigue intacto. Pide ayuda a soporte antes de cobrar de '
-            'nuevo este contenido.',
+        body: userSafeErrorMessage(error,
+          fallback: 'El intento sigue intacto. Vuelve a verificar cuando haya conexión antes de cobrar de nuevo.'),
       );
     } finally {
       if (mounted) setState(() => _busy.remove(action.id));
@@ -362,9 +370,14 @@ class _SaleAttemptRecoveryScreenState
   Future<String?> _askNote(SaleAttemptDecision decision) async {
     final controller = TextEditingController();
     final isNotPerformed = decision == SaleAttemptDecision.manualNotPerformed;
-    final result = await showDialog<String>(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<String>(
       context: context,
       barrierDismissible: false,
+      themes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierColor: DialogTheme.of(context).barrierColor ??
+          Theme.of(context).dialogTheme.barrierColor ?? Colors.black54,
+      traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
       builder: (dialogContext) => AlertDialog(
         title: Text(
           isNotPerformed
@@ -418,9 +431,15 @@ class _SaleAttemptRecoveryScreenState
         ],
       ),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    controller.dispose();
-    return result;
+    try {
+      final result = await navigator.push(route);
+      // The popped result arrives before the closing animation removes fields.
+      // Wait for that removal rather than guessing a duration on slower devices.
+      await route.completed;
+      return result;
+    } finally {
+      controller.dispose();
+    }
   }
 
   Future<void> _showNewSaleGuidance(PendingSyncAction action) async {
@@ -534,15 +553,6 @@ class _SaleAttemptRecoveryScreenState
       if (!recoverySaleItemsAreValid(action)) {
         throw ApiException('Faltan artículos o hay cantidades inválidas. No se preparó otro cobro; conserva el pendiente.');
       }
-      if (fingerprint.isNotEmpty) {
-        await OfflineStore.instance.grantSameCartOverride(
-        companyId: action.companyId ?? '',
-        operationFingerprint: fingerprint,
-        actorUserId: user?.id,
-        actorRole: user?.role,
-        note: 'Autorización de venta nueva independiente',
-      );
-      }
       await ref
           .read(saleAttemptReconcilerProvider)
           .resolveManually(
@@ -553,12 +563,24 @@ class _SaleAttemptRecoveryScreenState
             note: 'Autorización de venta nueva independiente',
           );
       if (!mounted) return;
+      // Never leave a usable override if its audit could not be persisted.
+      final currentUser = await ref.read(tokenStorageProvider).getUserSnapshot();
+      if (!mounted) return;
+      if (currentUser?.role != 'ADMIN' || currentUser?.companyId != action.companyId || currentUser?.id != action.userId) {
+        throw ApiException('La sesión cambió. Abre la operación con su cuenta original.');
+      }
+      if (fingerprint.isNotEmpty) {
+        await OfflineStore.instance.grantSameCartOverride(
+          companyId: action.companyId ?? '', operationFingerprint: fingerprint,
+          actorUserId: currentUser?.id, actorRole: currentUser?.role,
+          note: 'Autorización de venta nueva independiente');
+      }
       await _load();
       if (!mounted) return;
       ref.read(recoverySaleDraftProvider.notifier).state = action;
       final router = GoRouter.maybeOf(context);
       if (router != null) {
-        Navigator.of(context).pop();
+        if (Navigator.of(context).canPop()) Navigator.of(context).pop();
         router.go(Routes.cotizaciones);
       } else {
         await Navigator.of(context).push<void>(MaterialPageRoute(
@@ -666,6 +688,7 @@ class _SaleAttemptRecoveryScreenState
           _attempts = const [];
           _queuedDeclarations = const [];
           _financialActions = const [];
+          _attentionActionIds = const {};
           _history.clear();
           _companyId = null;
         });
@@ -711,6 +734,23 @@ class _SaleAttemptRecoveryScreenState
     final obligations = (_companyId ?? '').isEmpty ? null
         : ref.watch(reconciliationObligationsProvider(_companyId!));
     final cases = ref.watch(recoveryReviewsProvider);
+    // Dos cifras para el cajero: lo que se está subiendo y lo que exige una
+    // decisión humana. El detalle (reintentables, bloqueadas, conflictos) sigue
+    // existiendo en los registros y en las listas de abajo.
+    final porSincronizar =
+        queue.pendingCount + queue.errorCount + queue.syncingCount;
+    // El intento ya está en la cola: sumar ambas listas cuenta dos veces
+    // el mismo cobro. Una revisión remota conserva su identidad de origen.
+    final attentionIds = {..._attentionActionIds};
+    final currentUserId = ref.watch(authStateProvider).user?.id;
+    for (final row in cases.asData?.value ?? <Map<String, dynamic>>[]) {
+      if (row['needsIntervention'] != true) continue;
+      final sourceId = row['sourceActionId']?.toString().trim() ?? '';
+      attentionIds.add(row['sourceUserId'] == currentUserId && sourceId.isNotEmpty
+          ? sourceId
+          : 'review:${row['id']}');
+    }
+    final porAtender = attentionIds.length;
     final allClear = !_loading && _error == null && _attempts.isEmpty &&
         active.isEmpty && _pendingDeclarations == 0 && !hasOpenReviews &&
         queue.pendingCount + queue.errorCount + queue.blockedCount + queue.conflictCount + queue.syncingCount == 0 &&
@@ -784,38 +824,26 @@ class _SaleAttemptRecoveryScreenState
                             _RecoveryMetric(
                               label: switch (server) {
                                 ServerConnection.reachable =>
-                                  'Servidor accesible',
+                                  'Con conexión',
                                 ServerConnection.unreachable => 'Sin conexión',
                                 ServerConnection.unknown =>
-                                  'Servidor sin comprobar',
+                                  'Conexión sin comprobar',
                               },
                               icon: server == ServerConnection.reachable
                                   ? Icons.cloud_done_outlined
                                   : Icons.cloud_outlined,
                             ),
-                            if (queue.pendingCount > 0)
+                            // Solo dos cifras: lo que falta por subir y lo que de
+                            // verdad necesita una persona. El resto es diagnóstico
+                            // y vive en el registro técnico, no en la vista.
+                            _RecoveryMetric(
+                              label: '$porSincronizar por sincronizar',
+                              icon: Icons.sync_outlined,
+                            ),
+                            if (porAtender > 0)
                               _RecoveryMetric(
-                                label: '${queue.pendingCount} pendientes',
-                              ),
-                            if (queue.errorCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.errorCount} reintentables',
-                              ),
-                            if (queue.blockedCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.blockedCount} bloqueadas',
-                              ),
-                            if (queue.conflictCount > 0)
-                              _RecoveryMetric(
-                                label: '${queue.conflictCount} por revisar',
-                              ),
-                            if (queue.pendingCount +
-                                    queue.errorCount +
-                                    queue.blockedCount +
-                                    queue.conflictCount ==
-                                0)
-                              const _RecoveryMetric(
-                                label: 'Sin pendientes locales',
+                                label: '$porAtender requieren atención',
+                                icon: Icons.report_problem_outlined,
                               ),
                           ],
                         ),
@@ -1110,9 +1138,9 @@ class _ErrorCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.errorSoft,
+        color: AppColors.warningSoft,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: AppColors.errorBorder),
+        border: Border.all(color: AppColors.warningBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

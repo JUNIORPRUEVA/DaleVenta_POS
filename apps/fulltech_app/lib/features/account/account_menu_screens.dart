@@ -36,7 +36,6 @@ import '../../core/widgets/mobile_page_app_bar.dart';
 import '../../core/widgets/app_drawer.dart';
 import '../../core/widgets/custom_app_bar.dart';
 import '../../core/widgets/fulltech_dialog.dart';
-import '../../core/guardian/guardian_monitoring_panel.dart';
 import '../../modules/cash/cash_turn_menu_button.dart';
 import '../../core/widgets/compact_square_switch.dart';
 import 'apps_downloads_panel.dart';
@@ -204,14 +203,6 @@ class _AccountUpdatesScreenState extends ConsumerState<AccountUpdatesScreen> {
                   ready: state.phase == AppUpdatePhase.readyToInstall,
                   onPressed: busy ? null : handlePendingAction,
                 ),
-              ),
-              const SizedBox(height: 14),
-              // Revelación y control del monitoreo: el cliente ve qué se envía y
-              // puede desactivarlo (revoca las credenciales de las estaciones).
-              GuardianMonitoringPanel(
-                accentColor: AppColors.secondary,
-                textStyle: _titleStyle(16),
-                captionStyle: _bodyStyle(),
               ),
             ],
           ),
@@ -639,6 +630,9 @@ class _EcfCompanySwitchSectionState
     final theme = Theme.of(context);
     final enabled =
         ref.watch(companySettingsProvider).valueOrNull?.ecfEnabled ?? false;
+    final companyId = ref.watch(authStateProvider).user?.companyId ?? '';
+    final rights = ref.watch(effectiveLicenseFeaturesProvider(companyId));
+    final included = rights.valueOrNull?['ecf'] == true;
     final canManage = hasUserPermission(
       ref.watch(authStateProvider).user,
       AppPermission.manageEcfConfig,
@@ -681,11 +675,19 @@ class _EcfCompanySwitchSectionState
             _CompactSwitchRow(
               title: 'Activar módulo de facturación electrónica',
               subtitle: canManage
-                  ? 'Activa impuestos y el acceso al módulo.'
+                  ? included
+                        ? 'Activa impuestos y el acceso al módulo.'
+                        : rights.hasError
+                        ? 'No se pudo comprobar tu plan. Vuelve a entrar con conexión.'
+                        : rights.isLoading
+                        ? 'Comprobando las funciones de tu plan…'
+                        : 'Tu plan no incluye esta función.'
                   : 'Solo un administrador autorizado puede cambiarlo.',
               showSubtitle: true,
               value: enabled,
-              onChanged: canManage && !_saving ? _toggle : null,
+              onChanged: canManage && !_saving && (enabled || included)
+                  ? _toggle
+                  : null,
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),
@@ -1775,6 +1777,7 @@ class _UpdatePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final stackAction = MediaQuery.sizeOf(context).width < 600;
     return _SurfacePanel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1796,9 +1799,13 @@ class _UpdatePanel extends StatelessWidget {
                   ],
                 ),
               ),
-              if (action != null) action!,
+              if (action != null && !stackAction) action!,
             ],
           ),
+          if (action != null && stackAction) ...[
+            const SizedBox(height: 14),
+            SizedBox(width: double.infinity, child: action),
+          ],
           if (progress != null) ...[
             const SizedBox(height: 14),
             ClipRRect(
@@ -2710,6 +2717,12 @@ class _CompanySettingsEditorState
 
   @override
   Widget build(BuildContext context) {
+    final companyId = ref.watch(authStateProvider).user?.companyId ?? '';
+    final rights = ref
+        .watch(effectiveLicenseFeaturesProvider(companyId))
+        .valueOrNull;
+    bool allowed(String feature, bool current) =>
+        current || rights?[feature] == true;
     return _SectionPanel(
       title: 'Datos de la empresa',
       trailing: Row(
@@ -2889,8 +2902,9 @@ class _CompanySettingsEditorState
                   child: _FiscalSettingsPanel(
                     ecfEnabled: widget.settings.ecfEnabled,
                     taxEnabled: _taxEnabled,
-                    onTaxEnabledChanged: (value) =>
-                        setState(() => _taxEnabled = value),
+                    onTaxEnabledChanged: allowed('taxes', _taxEnabled)
+                        ? (value) => setState(() => _taxEnabled = value)
+                        : null,
                     pricesIncludeTax: _pricesIncludeTax,
                     defaultTaxRate: widget.settings.defaultTaxRate > 0
                         ? widget.settings.defaultTaxRate
@@ -2907,18 +2921,27 @@ class _CompanySettingsEditorState
                     measurementUnitsEnabled: _measurementUnitsEnabled,
                     multiWarehouseEnabled: _multiWarehouseEnabled,
                     onInventoryEnabledChanged: _setInventoryEnabled,
-                    onMeasurementUnitsEnabledChanged: (value) =>
-                        setState(() => _measurementUnitsEnabled = value),
-                    onMultiWarehouseEnabledChanged: (value) =>
-                        setState(() => _multiWarehouseEnabled = value),
+                    onMeasurementUnitsEnabledChanged:
+                        allowed('uom', _measurementUnitsEnabled)
+                        ? (value) =>
+                              setState(() => _measurementUnitsEnabled = value)
+                        : null,
+                    onMultiWarehouseEnabledChanged:
+                        allowed('multiWarehouse', _multiWarehouseEnabled)
+                        ? (value) =>
+                              setState(() => _multiWarehouseEnabled = value)
+                        : null,
                   ),
                 ),
                 SizedBox(
                   width: width,
                   child: _WholesaleSettingsPanel(
                     enabled: _wholesalePriceListsEnabled,
-                    onChanged: (value) =>
-                        setState(() => _wholesalePriceListsEnabled = value),
+                    onChanged: allowed('wholesale', _wholesalePriceListsEnabled)
+                        ? (value) => setState(
+                            () => _wholesalePriceListsEnabled = value,
+                          )
+                        : null,
                   ),
                 ),
               ],
@@ -3087,7 +3110,7 @@ class _FiscalSettingsPanel extends StatelessWidget {
 
   final bool ecfEnabled;
   final bool taxEnabled;
-  final ValueChanged<bool> onTaxEnabledChanged;
+  final ValueChanged<bool>? onTaxEnabledChanged;
   final bool pricesIncludeTax;
   final double defaultTaxRate;
   final ValueChanged<bool> onPricesIncludeTaxChanged;
@@ -3165,8 +3188,8 @@ class _InventorySettingsPanel extends StatelessWidget {
   final bool measurementUnitsEnabled;
   final bool multiWarehouseEnabled;
   final ValueChanged<bool> onInventoryEnabledChanged;
-  final ValueChanged<bool> onMeasurementUnitsEnabledChanged;
-  final ValueChanged<bool> onMultiWarehouseEnabledChanged;
+  final ValueChanged<bool>? onMeasurementUnitsEnabledChanged;
+  final ValueChanged<bool>? onMultiWarehouseEnabledChanged;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -3204,7 +3227,7 @@ class _WholesaleSettingsPanel extends StatelessWidget {
   });
 
   final bool enabled;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) => Column(

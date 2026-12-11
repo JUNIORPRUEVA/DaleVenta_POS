@@ -1,5 +1,90 @@
 # Execution State
 
+## Prioridad factura manual y recuperación — revisión adicional 2026-12-10
+
+Se reprodujeron dos defectos adicionales con evidencia: contrato fiscal
+rechazaba bases decimales válidas en factura manual de RD$23,000/23,300 con
+ITBIS incluido; la cola conservaba contador visible 1 tras retirar un rechazo.
+Correcciones locales mínimas: múltiplos exactos con Prisma.Decimal (sin cambiar
+esquemas/importes), códigos de rechazo local tipados y estadísticas compartidas
+recalculadas después de cierre duradero. Timeouts y despacho fiscal incierto se
+conservan para evitar duplicados. API build, 3290 pruebas generales, 38 PG y 46
+HTTP PASS. Flutter general: 3201 PASS / 12 omitidas / 2 fallos de comprobación
+estructural de la llamada anterior a eliminación; se actualizaron al ID
+capturado y se revalidaron los siete archivos afectados/adyacentes: 122 PASS.
+El diálogo de pago ya PASS, incluyendo respuesta remota en vuelo y aplicación
+posterior del cierre. Analyze PASS, Windows nativo recompilado 2 PASS,
+autosync HTTP 2 PASS y build web de validación PASS.
+No se presenta la ejecución general inicial como verde. El plan conserva los
+fallos intermedios y sus correcciones de fixture/entorno. No se publicó esta
+fase, no se modificó producción ni se emitió una factura real. Falta
+integración, CI del candidato final y rollout autorizado.
+
+## Checkpoint anterior: cobro único entre equipos — 2026-12-10
+
+Prueba HTTP/PG propia confirmó dos ventas (201/201) para un ticket con identidades
+de dispositivo distintas. El propietario autorizó el contrato, bloqueo financiero
+y migración aditiva SOLO local. Autorizó exigir actualizar clientes POS antiguos
+sin identidad de ticket, preservando consultas y reintentos confirmados.
+Plan: `docs/audits/SHARED_TICKET_CHECKOUT_PLAN_20261210.md`.
+Writer en `C:/t/fp-final-review-20261210`; candidato PR #71 en worktree limpio
+`C:/t/fp-final-clean-20261210`. No hay otros escritores. La nueva fase se valida
+antes de trasladarla al candidato; el PR sigue en borrador y NO-GO productivo.
+Sin migraciones compartidas, deploy ni cambios reales de empresas.
+
+Checkpoint de validación: API build PASS, 3287 pruebas generales PASS / 647
+omitidas; PostgreSQL 35 PASS; HTTP fiscal 46 PASS; probe HTTP simultáneo 409/201
+con una sola venta/stock y replay correcto; autosync 2 PASS; Windows nativo
+2 PASS y analyze PASS. La nueva prueba de pantalla de sincronización durante
+pago no alcanza su preparación (`active == null`) y su teardown deja SQLite
+ocupado. Tras tres ajustes se detuvo el bucle según §13. NO-GO; no se publicó
+esta fase ni se omitió la prueba. Evidencia y manifiesto completos en el plan
+enlazado. Los controles verdes de PR #71 corresponden al candidato anterior,
+no al bloqueo local nuevo. Falta resolver ese ensayo y la regresión final.
+
+## Revisión e integración local de recuperación, fiscal y tickets — 2026-12-10
+
+Worktree propio `C:/t/fp-final-review-20261210`, rama
+`integration/fullpos-recovery-review-20261210`, base remota `8cc2b2e32`.
+Se conservan PR #69, PR #68 y el candidato Copilot `ef5b7a3f9` mediante merges
+locales. Inventario de 135 worktrees (68 con modificaciones), sin borrar ni
+sobrescribir las fuentes. El propietario confirmó que los otros chats terminaron.
+
+Se corrigieron PUT antiguo destructivo, eliminación del último ticket, códigos
+de rechazo contradictorios/5xx, borrado de intento sin evidencia, duplicación de
+activación/recarga PWA y aislamiento obligatorio del test nativo Windows.
+Backend compilado; suite general 3281 PASS / 639 omitidas; PostgreSQL fiscal 27
+PASS (incluye ocho primeros guardados concurrentes); HTTP fiscal/tickets 46 PASS;
+web 27 PASS, proxy updater Docker 1 PASS y build Astro sin errores.
+Flutter general inicial: 3180 PASS, 12 omitidas y 9 fallos. Se corrigió el
+editor vacío y la repetición de seis archivos afectados/colindantes pasó 82
+pruebas. No se desactivaron las regresiones. La ejecución Flutter→HTTP→PostgreSQL
+se repitió sola tras la colisión inicial de DLL y pasó 2 pruebas de autosync.
+Windows nativo pasó 2 pruebas y se inspeccionaron capturas; web compiló. La
+captura detectó además un contador duplicado (un intento sumado otra vez como
+cola): corregido, ocho regresiones UI PASS. Se repite Windows/análisis/web tras
+ese ajuste; no emitir GO productivo con controles aún pendientes.
+El PR inicial #70 detectó contraseñas de fixtures locales en su historia.
+Se retiran los patrones de las pruebas (claves aleatorias) y se prepara rama
+limpia `integration/fullpos-recovery-clean-20261210` con el mismo árbol auditado,
+conservando la rama/historia original. No hacer force-push ni omitir GitGuardian.
+El PR vigente y sus controles son la referencia final. No unir también #68:
+sus funcionalidades ya están incluidas en esta integración.
+PR vigente #71, rama `integration/fullpos-recovery-clean-20261210`, worktree
+`C:/t/fp-final-clean-20261210`. Se verifica igualdad exacta del árbol contra la
+rama de revisión antes de cada publicación. GitGuardian pasó en la rama limpia.
+Con claves aleatorias: autosync 2 PASS, recuperación Windows 2 PASS. Updater
+nativo adicional 1 PASS tras reparar su espera de frames; análisis final sin
+incidencias. Los controles del HEAD final siguen siendo obligatorios: consultar
+el PR, no elevar a GO productivo solo por este checkpoint local.
+
+Detalle y límites: `docs/audits/FULLPOS_INTEGRATION_REVIEW_20261210.md`.
+Inventario: `docs/audits/FULLPOS_WORKTREE_INVENTORY_20261210.md`.
+La señal realtime de nuevas versiones se investigó y documentó; no está
+implementada. El caso de LANOTABAR quedó aplazado por el propietario.
+No hay merge productivo, despliegue, reinicio, migración compartida ni escritura
+en empresas reales. NO-GO productivo mientras falte validación/aceptación.
+
 ## Publicación autorizada como PR borrador — 2026-11-23
 
 El propietario pide incluir el trabajo FullPOS pendiente y separar CRM en su PR.

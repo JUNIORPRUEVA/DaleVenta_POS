@@ -27,12 +27,20 @@ class UpdatePersistence {
     }
   }
 
-  Future<void> save(PersistedUpdateState state) {
+  Future<void> save(PersistedUpdateState state) async {
+    await _saveConfirmed(state);
+  }
+
+  Future<bool> _saveConfirmed(PersistedUpdateState state) {
+    var written = false;
     final nextSave = _lastSave
         .catchError((_) {
           return null;
         })
-        .then((_) => _store.writeJson(state.toJson()))
+        .then((_) async {
+          await _store.writeJson(state.toJson());
+          written = true;
+        })
         // La persistencia del actualizador NUNCA propaga.
         //
         // Si el almacenamiento no se puede resolver (por ejemplo una build UAT
@@ -54,13 +62,13 @@ class UpdatePersistence {
           }
         });
     _lastSave = nextSave;
-    return nextSave;
+    return nextSave.then((_) => written);
   }
 
   /// A package must not be advertised or handed off on an unconfirmed write.
   /// Ordinary updater failures remain isolated from the POS business flow.
   Future<bool> saveAndConfirm(PersistedUpdateState state) async {
-    await save(state);
+    if (!await _saveConfirmed(state)) return false;
     try {
       return jsonEncode(await _store.readJson()) == jsonEncode(state.toJson());
     } on Object {

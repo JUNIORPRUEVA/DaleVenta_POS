@@ -10,7 +10,9 @@ describe("electronic checkout admission", () => {
     process.env.DOSA_PRODUCTION_EMISSION_ENABLED = "true";
     process.env.DOSA_CONFIRMED_DGII_OUTCOMES_ENABLED = "true";
     config = { enabled: true, provider: "DOSA", environment: "PRODUCTION", productionEnabled: true, certificationStatus: "PRODUCTION_READY" };
-    db = { appConfig: { findFirst: jest.fn().mockResolvedValue({ rnc: "101000001" }) },
+    db = { company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
+      licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
+      appConfig: { findFirst: jest.fn().mockResolvedValue({ rnc: "101000001" }) },
       ecfDosaCompanyCredential: { findFirst: jest.fn().mockResolvedValue({ present: { apiKeyProduccion: true } }) },
       user: { findFirst: jest.fn().mockResolvedValue(null) } };
   });

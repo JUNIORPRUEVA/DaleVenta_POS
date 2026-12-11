@@ -235,6 +235,14 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/manrope/Manrope-Bold.ttf'));
     await loader.load();
   });
+  testWidgets('an empty remote ticket snapshot preserves the quotation being opened', (tester) async {
+    await _pumpBilling(tester);
+    expect(find.byTooltip('Quitar de la venta'), findsOneWidget);
+    expect(find.byTooltip('Sumar unidad'), findsOneWidget);
+    expect(find.text('Cable de prueba'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('typed quantity in the line editor requests the wholesale tier', (
     tester,
   ) async {

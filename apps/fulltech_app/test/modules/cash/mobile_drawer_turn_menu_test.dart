@@ -179,6 +179,8 @@ class _FakeCashCloseTicketPrinter implements CashCloseTicketPrinter {
 /// Simula el servicio realtime (Socket.IO) sin red. Emula el evento
 /// `cash.event` que el backend emite a TODOS los sockets del company room.
 class _FakeOperationsRealtimeService implements OperationsRealtimeService {
+  @override
+  Stream<Never> get appReleaseStream => const Stream.empty();
   final StreamController<CashRealtimeMessage> cash =
       StreamController<CashRealtimeMessage>.broadcast();
   final StreamController<SalesRealtimeMessage> sales =

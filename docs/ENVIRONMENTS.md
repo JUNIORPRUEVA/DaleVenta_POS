@@ -4,6 +4,15 @@ Last audited: 2026-09-02.
 
 Do not store secrets in this document. Secret-bearing files exist locally; report only their paths and purpose, never their values.
 
+Global release administration (2026-12-10 candidate):
+`APP_RELEASE_PUBLISHER_USER_IDS` is a comma-separated list of authenticated
+FullPOS user IDs authorized by the platform owner. JWT and ADMIN remain required.
+An absent/empty/malformed list or a wildcard grants no publisher access. This
+does not restrict the public update manifest/download or installation by clients.
+Before rollout, confirm the owner's account and prepare its exact ID explicitly;
+do not infer it from a company administrator, email domain, request header or
+client payload. No production identity or configuration is changed by this code.
+
 ## Environment Files Observed
 
 - Root `.env`: present locally, contains real backend/service configuration and secrets.

@@ -10,11 +10,13 @@ import 'package:media_kit/media_kit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'core/app_update/app_update_controller.dart';
+import 'core/app_update/app_update_release_signals.dart';
 import 'core/ai_assistant/presentation/widgets/global_ai_assistant_entry_point.dart';
 import 'core/widgets/mobile_presentation_theme.dart';
 import 'features/onboarding/presentation/widgets/activation_entry_point.dart';
 import 'core/config/uat_identity.dart';
 import 'core/api/env.dart';
+import 'core/api/server_connection.dart';
 import 'core/routing/app_router.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_theme.dart';
@@ -196,6 +198,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   bool _webStartupCompleted = false;
   bool _backgroundStartupStarted = false;
   ProviderSubscription<AuthState>? _authStateSubscription;
+  ProviderSubscription<ServerConnection>? _updateConnectionSubscription;
   StreamSubscription<LicenseRealtimeMessage>? _licenseRealtimeSubscription;
   Timer? _licensePollTimer;
   Timer? _cashPollTimer;
@@ -236,6 +239,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _updateConnectionSubscription = ref.listenManual(serverConnectionProvider, (
+      previous,
+      next,
+    ) {
+      if (widget.enableBackgroundStartup &&
+          _backgroundStartupStarted &&
+          next == ServerConnection.reachable &&
+          previous != ServerConnection.reachable) {
+        ref.read(appUpdateProvider.notifier).onServerReachable();
+      }
+    });
     _authStateSubscription = ref.listenManual<AuthState>(authStateProvider, (
       previous,
       next,
@@ -303,6 +317,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _stopCashRevalidationPolling();
     _licenseRealtimeSubscription?.cancel();
     _authStateSubscription?.close();
+    _updateConnectionSubscription?.close();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -344,6 +359,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!widget.enableBackgroundStartup) return;
+    if (_backgroundStartupStarted) {
+      ref
+          .read(appUpdateProvider.notifier)
+          .onForegroundChanged(state == AppLifecycleState.resumed);
+    }
 
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
@@ -359,11 +379,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         () => ref.read(syncQueueServiceProvider.notifier).processPending(),
       ),
     );
+    final updater = ref.read(appUpdateProvider.notifier);
+    final previousUpdateCheck = updater.lastSuccessfulCheckAt;
     unawaited(
       _lifecycleCoordinator.runUpdateCheck(() async {
         if (Env.appUpdatesDisabled) return;
-        await ref.read(appUpdateProvider.notifier).checkNow();
-      }),
+        await updater.checkAfterResume();
+      }, succeeded: () => updater.lastSuccessfulCheckAt != previousUpdateCheck),
     );
     final authState = ref.read(authStateProvider);
     if (authState.isAuthenticated) {
@@ -413,6 +435,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             .runOnce(trigger: RecoveryTrigger.syncCompleted);
       };
       ref.watch(operationsDataRefreshProvider);
+      ref.watch(appUpdateReleaseSignalsProvider);
     }
     ref.watch(appUpdateProvider);
     final router = ref.watch(routerProvider);

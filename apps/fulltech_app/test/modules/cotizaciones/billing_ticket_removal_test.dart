@@ -86,7 +86,7 @@ void main() {
       () {
         expect(
           source,
-          contains('_commitEditorChange(_removeCompletedDesktopTicket);'),
+          contains('_commitEditorChange(() => _removeCompletedDesktopTicket(checkoutTicketId));'),
         );
         // El método realmente retira el ticket de la colección abierta.
         expect(
@@ -95,6 +95,10 @@ void main() {
             'nextActiveTicketIdAfterRemoval(orderedIds, activeId);',
           ),
         );
+        // Remove the identity captured before checkout, never whichever editor
+        // happened to become active while the network request was in flight.
+        expect(source, contains('void _removeCompletedDesktopTicket(String completedTicketId)'));
+        expect(source, contains('final activeId = completedTicketId;'));
         expect(
           source,
           contains(
@@ -110,7 +114,7 @@ void main() {
       final failureReturn =
           source.indexOf("'La venta no se guardó porque falta autorización");
       final removalCall = source.indexOf(
-        '_commitEditorChange(_removeCompletedDesktopTicket);',
+        '_commitEditorChange(() => _removeCompletedDesktopTicket(checkoutTicketId));',
       );
 
       expect(failureReturn, greaterThanOrEqualTo(0));

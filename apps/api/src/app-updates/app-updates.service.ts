@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import {
@@ -15,6 +16,7 @@ import {
   Prisma,
 } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { CatalogRealtimeRelayService } from "../products/catalog-realtime-relay.service";
 import { AppReleaseStorageService } from "./app-release-storage.service";
 import { AppUpdateManifestDto } from "./dto/app-update-manifest.dto";
 import {
@@ -123,6 +125,7 @@ export class AppUpdatesService {
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
     private readonly releaseStorage: AppReleaseStorageService,
+    @Optional() private readonly realtime?: CatalogRealtimeRelayService,
   ) {}
 
   async createRelease(dto: CreateAppReleaseDto) {
@@ -235,6 +238,19 @@ export class AppUpdatesService {
     this.logger.log(
       `app_release_published id=${release.id} platform=${release.platform} channel=${release.channel} build=${release.buildNumber}`,
     );
+    // Only public release identity, after commit. Clients must fetch and verify
+    // the authoritative manifest; a notification never authorizes installation.
+    if (release.platform === AppReleasePlatform.WINDOWS &&
+        release.channel === AppReleaseChannel.STABLE) {
+      try {
+        this.realtime?.emitOps("app-release.published", {
+          eventId: `app-release:${release.id}`,
+          platform: "windows", channel: "stable", buildNumber: release.buildNumber,
+        });
+      } catch (error) {
+        this.logger.error("Release notification failed after publication", error instanceof Error ? error.stack : undefined);
+      }
+    }
     const response = this.toAdminDto(release);
     if (
       release.platform !== AppReleasePlatform.WINDOWS ||

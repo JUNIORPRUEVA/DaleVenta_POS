@@ -9,6 +9,8 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  MaxLength,
+  Matches,
   Min,
   ValidateNested,
 } from "class-validator";
@@ -107,6 +109,12 @@ export class CreateSaleDto {
   @IsOptional()
   @IsString()
   clientRequestId?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  @Matches(/\S/)
+  posTicketId?: string;
 
   @IsOptional()
   @IsUUID()

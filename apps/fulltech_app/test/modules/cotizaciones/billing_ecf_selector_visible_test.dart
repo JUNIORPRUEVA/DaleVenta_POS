@@ -18,7 +18,9 @@ import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
+import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
+import 'package:daleventa_pos/core/theme/app_colors.dart';
 import 'package:daleventa_pos/core/widgets/branded_menu_button.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_repository.dart';
@@ -28,6 +30,10 @@ import 'package:daleventa_pos/modules/cotizaciones/cotizacion_models.dart';
 import 'package:daleventa_pos/modules/cash/cash_models.dart';
 import 'package:daleventa_pos/modules/cash/cash_repository.dart';
 import 'package:daleventa_pos/modules/cotizaciones/cotizaciones_screen.dart';
+import 'package:daleventa_pos/modules/cotizaciones/data/open_sales_tickets_repository.dart';
+import 'package:daleventa_pos/modules/cotizaciones/ai/data/repositories/business_rules_repository.dart';
+import 'package:daleventa_pos/modules/manual_interno/company_manual_models.dart';
+import 'package:daleventa_pos/modules/manual_interno/company_manual_repository.dart';
 import 'package:daleventa_pos/modules/cotizaciones/presentation/widgets/sales_catalog_command_bar.dart';
 import 'package:daleventa_pos/modules/cotizaciones/presentation/widgets/sales_client_selector.dart';
 import 'package:daleventa_pos/modules/cotizaciones/presentation/widgets/sales_detail_header.dart';
@@ -45,6 +51,7 @@ import 'package:daleventa_pos/modules/ventas/ecf_pos_fiscal_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _productId = '11111111-1111-4111-8111-111111111111';
 final _capture = GlobalKey();
@@ -120,6 +127,48 @@ class _PriceLists extends PriceListsRepository {
   _PriceLists(super.dio);
   @override
   Future<List<PriceListModel>> fetchPriceLists() async => const [];
+}
+
+class _DelayedTicketClose extends OpenSalesTicketsRepository {
+  _DelayedTicketClose() : super(dio: Dio());
+  final response = Completer<Map<String, dynamic>?>();
+  static const active = 'shared-dialog-ticket';
+  bool waiting = false;
+  bool requested = false;
+  Map<String, dynamic>? closed;
+  @override
+  Future<Map<String, dynamic>?> fetch() async {
+    if (closed != null) return closed;
+    if (waiting) {
+      requested = true;
+      return response.future;
+    }
+    return {'companyId': 'selector-test-company', 'activeId': active, 'tickets': [{
+      'id': active, 'companyId': 'selector-test-company', 'title': 'Shared account',
+      'updatedAt': DateTime.now().toUtc().toIso8601String(),
+      'items': _quotation.items.map((item) => {...item.toMap(), 'nombre': 'Remote shared product'}).toList(),
+    }]};
+  }
+  @override
+  Future<Map<String, dynamic>?> merge({required String? activeId,
+    required List<Map<String, dynamic>> tickets}) {
+    return Future.value(null);
+  }
+  void settleRemotely() {
+    final stamp = DateTime.now().toUtc().toIso8601String();
+    closed = {'companyId': 'selector-test-company', 'activeId': null,
+      'tickets': [{'id': active, 'companyId': 'selector-test-company',
+        'updatedAt': stamp, 'deletedAt': stamp, 'closedBySale': true}]};
+    response.complete(closed);
+  }
+}
+
+class _EmptyManual implements CompanyManualRepository {
+  @override
+  Future<List<CompanyManualEntry>> listEntries({CompanyManualEntryKind? kind,
+    CompanyManualAudience? audience, String? moduleKey, bool includeHidden = false}) async => [];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _OpenCash implements CashRepository {
@@ -199,6 +248,7 @@ Future<void> _pumpScreen(
   CashGateState? cashGate,
   List<RequestOptions>? requests,
   Future<CashGateState> Function()? loadCash,
+  OpenSalesTicketsRepository? ticketsRepository,
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -210,6 +260,9 @@ Future<void> _pumpScreen(
   final container = ProviderContainer(
     overrides: [
       dioProvider.overrideWithValue(dio),
+      if (ticketsRepository != null)
+        openSalesTicketsRepositoryProvider.overrideWithValue(ticketsRepository),
+      businessRulesRepositoryProvider.overrideWithValue(BusinessRulesRepository(_EmptyManual())),
       cashRepositoryProvider.overrideWithValue(_OpenCash(open: cashOpen, gate: cashGate, load: loadCash)),
       tokenStorageProvider.overrideWithValue(_MemoryStorage()),
       authSessionEventsProvider.overrideWith((_) => AuthSessionEvents()),
@@ -484,6 +537,8 @@ void main() {
     check.completeError(ApiException('No se pudo consultar el turno.'));
     for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
     expect(find.text('No se pudo consultar el turno.'), findsOneWidget);
+    expect(tester.widget<SalesNoticeToast>(find.byType(SalesNoticeToast)).accent, AppColors.warning);
+    await _savePhonePreview(tester, 'checkout-warning');
     expect(find.text('Cobrar y facturar'), findsNothing);
     delayed = false;
     await tester.tap(find.text('Cobrar'));
@@ -495,6 +550,67 @@ void main() {
     for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
     expect(find.text('Cobrar y facturar'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('remote paid ticket cannot replace an editor during payment; cancel refreshes it', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    sqfliteFfiInit();
+    final previousFactory = databaseFactoryOrNull;
+    databaseFactory = databaseFactoryFfi;
+    late Directory isolated;
+    late String previous;
+    await tester.runAsync(() async {
+      await OfflineStore.instance.closeForTesting();
+      previous = await getDatabasesPath();
+      isolated = await Directory.systemTemp.createTemp('fullpos-checkout-widget-');
+      await databaseFactory.setDatabasesPath(isolated.path);
+      await OfflineStore.instance.readCacheEntry('warmup');
+    });
+    addTearDown(() async {
+      await OfflineStore.instance.closeForTesting();
+      // Other screen caches may open databases in this same owned temporary
+      // directory. Close those handles before removing the fixture directory.
+      await for (final file in isolated.list()) {
+        if (file is File && file.path.endsWith('.db')) {
+          final database = await databaseFactory.openDatabase(file.path);
+          await database.close();
+        }
+      }
+      await databaseFactory.setDatabasesPath(previous);
+      // This integration-style fixture must not enable real SQLite I/O in
+      // later widget tests, whose async callbacks use Flutter's fake clock.
+      databaseFactoryOrNull = previousFactory;
+      await isolated.delete(recursive: true);
+    });
+    final tickets = _DelayedTicketClose();
+    await _pumpScreen(tester, quotationEditor: false, ticketsRepository: tickets);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pump();
+    expect(find.text('Remote shared product'), findsOneWidget);
+    tickets.waiting = true;
+    await tester.pump(const Duration(minutes: 2));
+    await tester.pump();
+    expect(tickets.requested, isTrue);
+    await tester.tap(find.text('Cobrar'));
+    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+    expect(find.text('Cobrar y facturar'), findsOneWidget);
+    tickets.settleRemotely();
+    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+    expect(find.text('Cobrar y facturar'), findsOneWidget);
+    expect(find.text('Remote shared product'), findsOneWidget);
+    await tester.tap(find.text('Cancelar'));
+    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+    expect(find.text('Cobrar y facturar'), findsNothing);
+    // The paid cart is no longer chargeable after the dialog releases its identity.
+    await tester.tap(find.text('Cobrar'));
+    for (var i = 0; i < 12; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+    expect(find.text('Cobrar y facturar'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // SQLite completes in real asynchronous time, not widget fake time.
+    // Drain the final persisted tombstone before verifying pending timers.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pump();
   });
 
   testWidgets('expired open shift never opens payment or submits a sale', (tester) async {

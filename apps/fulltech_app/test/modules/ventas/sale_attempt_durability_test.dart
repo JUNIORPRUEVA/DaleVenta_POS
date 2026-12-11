@@ -8,6 +8,7 @@ import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/offline/offline_emergency_policy.dart';
+import 'package:daleventa_pos/core/offline/sale_attempt_audit.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/core/offline/sync_queue_service.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_connection_guard.dart';
@@ -189,7 +190,72 @@ void main() {
     dio.close(force: true);
   });
 
-  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'fiscal-classification']) {
+  for (final failure in <String, int>{
+    'ECF_LINE_CLASSIFICATION_UNCONFIRMED': 409,
+    'ECF_SALE_NOT_READY': 409,
+    'ECF_EMISSION_CONTRACT_BLOCKED': 409,
+    'ECF_SEQUENCE_EXPIRY_MISMATCH': 400,
+    'INSUFFICIENT_WAREHOUSE_STOCK': 409,
+    'CASH_SESSION_STALE': 409,
+    'PERMISSION_DENIED': 403,
+  }.entries) {
+    test('manual E31 RD23300 can retry after ${failure.key} without phantom recovery', () async {
+      queue.dispose();
+      queue = SyncQueueService(store, scopeResolver: () async =>
+        const OfflineSyncScope(companyId: 'company-a', userId: 'user-a'));
+      var posts = 0;
+      final dio = Dio()..httpClientAdapter = _Adapter((request) async {
+        if (request.path == '/health') {
+          return ResponseBody.fromString('{"status":"ok"}', 200,
+            headers: {Headers.contentTypeHeader: ['application/json']});
+        }
+        if (request.path != '/sales') {
+          return ResponseBody.fromString('[]', 200,
+            headers: {Headers.contentTypeHeader: ['application/json']});
+        }
+        posts++;
+        final data = request.data as Map;
+        expect(data['fiscalVoucherType'], 'E31');
+        expect(data['posTicketId'], 'manual-fiscal-ticket');
+        expect(data['paymentTransferAmount'], 23300);
+        expect((data['items'] as List).single['manualItemType'], 'PRODUCT');
+        if (posts == 1) {
+          return ResponseBody.fromString(jsonEncode({'code': failure.key,
+            'errorCode': failure.key, 'message': 'Revisa los datos antes de cobrar.'}), failure.value,
+            headers: {Headers.contentTypeHeader: ['application/json']});
+        }
+        return ResponseBody.fromString(jsonEncode({'id': 'fiscal-sale', 'userId': 'user-a',
+          'clientRequestId': data['clientRequestId'], 'fiscalVoucherType': 'E31',
+          'totalSold': 23300, 'taxAmount': 3554.24, 'totalCost': 0,
+          'totalProfit': 19745.76, 'commissionAmount': 0, 'paymentMethod': 'transfer', 'items': []}), 201,
+          headers: {Headers.contentTypeHeader: ['application/json']});
+      });
+      final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+        originCashSessionIdResolver: () async => 'turn-a', durableSaleAttemptsForTesting: true);
+      Future<SaleModel?> submit() => repo.createSale(clientTicketId: 'manual-fiscal-ticket',
+        fiscalVoucherType: 'E31', fiscalCustomerTaxId: '101000001', fiscalCustomerName: 'Fixture',
+        sequenceDueDate: '2027-12-31', paymentMethod: 'transfer', paymentTransferAmount: 23300,
+        expectedTotalSold: 23300, items: const [SaleDraftItem(name: 'Sistema de cámaras',
+          imageUrl: null, isExternal: true, manualItemType: 'PRODUCT', qty: 1,
+          priceSoldUnit: 23300, costUnitSnapshot: 0)]);
+      await expectLater(submit(), throwsA(isA<ApiException>()));
+      expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      expect(await store.listOfflineSales(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      expect(queue.state.conflictCount, 0, reason: 'A confirmed rejection must immediately clear the visible recovery count');
+      final sale = await submit();
+      expect(sale?.id, 'fiscal-sale');
+      expect(sale?.fiscalVoucherType, 'E31');
+      expect(sale?.totalSold, 23300);
+      expect(posts, 2);
+      expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      expect(queue.state.conflictCount, 0, reason: 'A confirmed successful sale must clear its transient reservation');
+      expect((await store.listSaleAttemptAudit(companyId: 'company-a')).single.decision,
+        SaleAttemptDecision.autoDefinitivelyRejected);
+      dio.close(force: true);
+    });
+  }
+
+  for (final mode in ['success', 'timeout', '403', 'scope-change', 'disk-error', 'stock-conflict', 'audit-failure', 'fiscal-classification']) {
     test('Windows release attempt durability: $mode', () async {
       var posts = 0;
       final dio = Dio();
@@ -212,7 +278,7 @@ void main() {
           throw DioException(requestOptions: options, type: DioExceptionType.receiveTimeout);
         }
         if (mode == '403') return ResponseBody.fromString('{"message":"denied"}', 403, headers: {Headers.contentTypeHeader: ['application/json']});
-        if (mode == 'stock-conflict') {
+        if (mode == 'stock-conflict' || mode == 'audit-failure') {
           return ResponseBody.fromString(jsonEncode({
             'code': 'INSUFFICIENT_WAREHOUSE_STOCK',
             'message': 'El stock cambió mientras el dispositivo estaba sin conexión.',
@@ -231,17 +297,23 @@ void main() {
         final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
         await db.execute("CREATE TRIGGER no_attempt BEFORE INSERT ON pending_actions BEGIN SELECT RAISE(ABORT, 'phase16 storage unavailable'); END");
       }
+      if (mode == 'audit-failure') {
+        await store.readCacheEntry('warmup');
+        final db = await databaseFactory.openDatabase('${root.path}/fulltech_offline.db');
+        await db.execute("CREATE TRIGGER no_audit BEFORE INSERT ON sale_attempt_audit BEGIN SELECT RAISE(ABORT, 'audit storage unavailable'); END");
+      }
       if (mode == 'success') {
         expect((await charge(repo, 'request-a'))?.id, 'remote-sale-a');
-      } else if (mode == 'stock-conflict') {
+      } else if (mode == 'stock-conflict' || mode == 'audit-failure') {
         await expectLater(charge(repo, 'request-a'), throwsA(isA<ApiException>()
           .having((e) => e.message, 'customer explanation', contains('Cantidad solicitada: 4. Disponible: 2.'))
+          .having((e) => e.message, 'nothing was charged', contains('No se completó la venta'))
           .having((e) => e.responseBody, 'original diagnostics', contains('INSUFFICIENT_WAREHOUSE_STOCK'))));
       } else {
         await expectLater(charge(repo, 'request-a'), throwsA(anything));
       }
       final remaining = await store.listPendingActions(companyId:'company-a',userId:'user-a');
-      if (mode == 'timeout' || mode == 'scope-change' || mode == 'stock-conflict') {
+      if (mode == 'timeout' || mode == 'scope-change') {
         expect(remaining.single.type, 'sales.attempt');
         expect(remaining.single.idempotencyKey, 'request-a');
         expect(await store.listOfflineSales(companyId:'company-b',userId:'user-b'), isEmpty);
@@ -250,11 +322,56 @@ void main() {
           await expectLater(charge(repo, 'request-b'), throwsA(anything));
           expect(posts, 1, reason: 'This second request has identical cart contents inside the 30-minute guard window');
         }
+      } else if (mode == 'audit-failure') {
+        expect(remaining.single.type, 'sales.attempt');
+        expect(remaining.single.idempotencyKey, 'request-a');
+        expect(await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a'), isEmpty);
+      } else if (mode == 'stock-conflict') {
+        // Un rechazo por existencias revierte toda la venta en el servidor:
+        // nada quedó registrado y el intento NO debe sobrevivir como «cobro
+        // por confirmar» (antes se quedaba para siempre y bloqueaba la caja).
+        expect(remaining, isEmpty,
+          reason: 'A stock rejection is definitive: no sale exists to reconcile');
+        final audit = await store.listSaleAttemptAudit(
+          companyId: 'company-a', clientRequestId: 'request-a', limit: 10);
+        expect(audit.single.decision, SaleAttemptDecision.autoDefinitivelyRejected,
+          reason: 'The rejection is kept as auditable evidence');
+        // El mismo carrito puede volver a intentarse en cuanto se repone stock.
+        await expectLater(charge(repo, 'request-c'), throwsA(anything));
+        expect(posts, 2, reason: 'The released attempt must not block the same cart');
       } else { expect(remaining, isEmpty); }
-      expect(posts, mode == 'disk-error' ? 0 : 1);
+      expect(posts, mode == 'disk-error' ? 0 : (mode == 'stock-conflict' ? 2 : 1));
       dio.close(force:true);
     });
   }
+  for (final code in ['POS_TICKET_ALREADY_SETTLED', 'POS_TICKET_ID_REQUIRED']) {
+    test('$code retains rejection evidence without leaving a ghost online charge', () async {
+      final dio = Dio()..httpClientAdapter = _Adapter((request) async {
+        if (request.path != '/sales') {
+          return ResponseBody.fromString('[]', 200,
+            headers: {Headers.contentTypeHeader: ['application/json']});
+        }
+        expect((request.data as Map)['posTicketId'], 'shared-ticket');
+        return ResponseBody.fromString(jsonEncode({
+          'code': code, 'errorCode': code, 'message': 'No se creó otra venta.',
+        }), code == 'POS_TICKET_ALREADY_SETTLED' ? 409 : 400,
+          headers: {Headers.contentTypeHeader: ['application/json']});
+      });
+      final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+        originCashSessionIdResolver: () async => 'turn-a', durableSaleAttemptsForTesting: true);
+      await expectLater(repo.createSale(clientTicketId: 'shared-ticket',
+        paymentMethod: 'cash', paymentCashAmount: 400, cashReceived: 400, expectedTotalSold: 400,
+        items: const [SaleDraftItem(productId: 'product-a', name: 'Fixture', imageUrl: null,
+          isExternal: false, qty: 4, priceSoldUnit: 100, costUnitSnapshot: 40)]), throwsA(isA<ApiException>()));
+      expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      expect(await store.listOfflineSales(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      final audit = await store.listSaleAttemptAudit(companyId: 'company-a');
+      expect(audit.single.decision, SaleAttemptDecision.autoDefinitivelyRejected);
+      dio.close(force: true);
+    });
+  }
+
   test('a recent uncertain sale does not stop a different new sale', () async {
     var posts = 0;
     final dio = Dio()..httpClientAdapter = _Adapter((request) async {

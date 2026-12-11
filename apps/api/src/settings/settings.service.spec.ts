@@ -82,7 +82,7 @@ describe("SettingsService company master data protection", () => {
         getCompanyFiscalSettings: jest.fn().mockResolvedValue(fiscal),
         updateFiscalSettings: jest.fn(),
       } as any,
-      { assertFeatureAllowed: jest.fn() } as any,
+      { assertFeatureAllowed: jest.fn(), assertMultiWarehouseAllowed: jest.fn() } as any,
     );
   }
 

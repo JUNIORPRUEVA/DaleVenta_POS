@@ -163,7 +163,7 @@ class _SyncHeaderButtonState extends State<_SyncHeaderButton> {
             : pending
             ? (widget.pendingCount > 99 ? '99+' : '${widget.pendingCount}')
             : null,
-        badgeColor: error ? AppColors.error : AppColors.warning,
+        badgeColor: AppColors.warning,
       );
     }
 
@@ -886,16 +886,16 @@ class _SyncStatusColors {
         activeBackground: Color(0xFFEAF1FF),
       ),
       SyncHeaderStatus.attention => const _SyncStatusColors(
-        accent: Color(0xFFB45309),
+        accent: AppColors.warning,
         foreground: Color(0xFF7C2D12),
-        border: Color(0xFFFBBF24),
-        activeBackground: Color(0xFFFFF7ED),
+        border: AppColors.warningBorder,
+        activeBackground: AppColors.warningSoft,
       ),
       SyncHeaderStatus.error => const _SyncStatusColors(
-        accent: Color(0xFF143C94),
-        foreground: Color(0xFF123A75),
-        border: Color(0xFF9FB6C8),
-        activeBackground: Color(0xFFEAF1FF),
+        accent: AppColors.warning,
+        foreground: Color(0xFF7C2D12),
+        border: AppColors.warningBorder,
+        activeBackground: AppColors.warningSoft,
       ),
     };
   }

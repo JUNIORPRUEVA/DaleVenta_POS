@@ -4,6 +4,7 @@ import { Role } from "@prisma/client";
 import { Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { AppUpdatesService } from "./app-updates.service";
+import { AppReleasePublisherGuard } from "./app-release-publisher.guard";
 import {
   AppReleaseListQueryDto,
   CreateAppReleaseDto,
@@ -12,7 +13,7 @@ import {
 } from "./dto/app-release-admin.dto";
 
 @Controller("api/app-updates/releases")
-@UseGuards(AuthGuard("jwt"), RolesGuard)
+@UseGuards(AuthGuard("jwt"), RolesGuard, AppReleasePublisherGuard)
 @Roles(Role.ADMIN)
 export class AppUpdateReleasesController {
   constructor(private readonly appUpdates: AppUpdatesService) {}

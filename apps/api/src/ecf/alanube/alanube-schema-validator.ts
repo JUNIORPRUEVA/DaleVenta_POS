@@ -1,5 +1,6 @@
 import Ajv, { type ValidateFunction } from "ajv";
 import addFormats from "ajv-formats";
+import { Prisma } from "@prisma/client";
 import type { EcfDocumentType } from "../fiscal-core/ecf-fiscal-document";
 import { ALANUBE_DOM_SCHEMAS } from "./contracts/alanube-dom-schemas.generated";
 import { ALANUBE_E32_QUERY } from "./contracts/alanube-e32-query.generated";
@@ -14,7 +15,16 @@ export type AlanubeSchemaResult = {
 // correctly applies it to strings only; strictTypes=false tolerates that source.
 // No type coercion, default insertion, property removal or remote schema loading.
 const ajv = new Ajv({ allErrors: true, strictSchema: false, strictTypes: false,
-  coerceTypes: false, useDefaults: false, removeAdditional: false, multipleOfPrecision: 8 });
+  coerceTypes: false, useDefaults: false, removeAdditional: false });
+// Fiscal amounts are decimal multiples. Binary division incorrectly rejects
+// valid unit prices such as 19745.76 / 0.0001 even with a fixed epsilon.
+// Preserve the schema's exact divisor, without rounding or mutating the input.
+ajv.removeKeyword("multipleOf");
+ajv.addKeyword({
+  keyword: "multipleOf", type: "number", schemaType: "number", errors: false,
+  validate: (divisor: number, value: number) => Number.isFinite(value) &&
+    new Prisma.Decimal(value).mod(divisor).isZero(),
+});
 addFormats(ajv);
 ajv.addFormat("ulid", /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 const compiled = new Map<string, ValidateFunction>();

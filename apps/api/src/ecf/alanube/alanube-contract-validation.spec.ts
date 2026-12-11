@@ -6,6 +6,25 @@ import { mapEcfToAlanubeDom } from "../fiscal-core/alanube-dom.mapper";
 import { validateAlanubeRequestConformance } from "../fiscal-core/alanube-dom.contract";
 
 describe("pinned public DOM contract validation", () => {
+  it.each(["E31", "E32", "E34"] as const)("validates decimal multiples exactly for %s without changing amounts or accepting extra precision", type => {
+    const fixture = ALANUBE_CONTRACT_FIXTURES.find(row => row.document.type === type)!;
+    const payload = mapEcfToAlanubeDom(fixture.document, fixture.metadata).payload;
+    for (const unitPriceItem of [19745.76, 19491.53, 23300, 23000, 12345.6789, 0.0001]) {
+      const candidate = { ...payload, itemDetails: [{ ...payload.itemDetails[0], unitPriceItem }] };
+      const before = JSON.stringify(candidate);
+      expect(validateAlanubeOfficialRequest(type, candidate)).toMatchObject({ ok: true, errors: [] });
+      expect(JSON.stringify(candidate)).toBe(before);
+    }
+    for (const unitPriceItem of [19745.76001, 19491.53001, 0.00001, -1, Infinity, "19745.76"]) {
+      expect(validateAlanubeOfficialRequest(type, { ...payload,
+        itemDetails: [{ ...payload.itemDetails[0], unitPriceItem }] }).ok).toBe(false);
+    }
+    for (const totalAmount of [23300.001, 19745.761]) {
+      expect(validateAlanubeOfficialRequest(type, { ...payload,
+        totals: { ...payload.totals, totalAmount } }).errors)
+        .toContainEqual({ path: "/totals/totalAmount", keyword: "multipleOf" });
+    }
+  });
   it.each(ALANUBE_CONTRACT_FIXTURES)("validates mapped $name against its actual official schema", ({ document, metadata }) => {
     const before = JSON.stringify({ document, metadata });
     const mapping = mapEcfToAlanubeDom(document, metadata);

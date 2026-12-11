@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadRequestException,
   ConflictException,
@@ -60,6 +61,7 @@ export class EcfService {
       throw new ForbiddenException("ECF_PRODUCTION_SERVER_NOT_ENABLED");
     }
     return this.prisma.$transaction(async tx => {
+      await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'ecf', tx);
       await tx.$queryRaw`SELECT company_id FROM ecf_company_configurations WHERE company_id = ${companyId}::uuid FOR UPDATE`;
       const config = await tx.ecfCompanyConfiguration.findUnique({ where: { companyId } });
       if (!config?.enabled || config.provider !== "DOSA" || config.certificationStatus !== "PRODUCTION_READY") {
@@ -93,6 +95,9 @@ export class EcfService {
 
   async updateConfig(user: TenantUser, dto: UpdateEcfConfigDto) {
     const companyId = requireTenant(user);
+    if (dto.enabled === true) {
+      await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'ecf');
+    }
     await this.assertCompanyExists(companyId);
     const before = await this.ensureConfig(companyId, user.id);
     const data = this.buildConfigUpdate(dto, user.id);
@@ -107,6 +112,7 @@ export class EcfService {
         }
       }
       if (dto.enabled === true) {
+        await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'ecf', tx);
         await tx.company.updateMany({
           where: { id: companyId },
           data: { taxEnabled: true },

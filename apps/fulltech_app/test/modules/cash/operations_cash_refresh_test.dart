@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:daleventa_pos/core/app_update/app_release_signal.dart';
 
 import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/realtime/operations_data_refresh_service.dart';
@@ -14,6 +15,8 @@ import 'package:flutter_test/flutter_test.dart';
 ///  - `cash.event` (otro dispositivo abrió/cerró turno),
 ///  - `permissions.reconnect` (el socket se reconectó tras background/caída).
 class _FakeOperationsRealtimeService implements OperationsRealtimeService {
+  @override
+  Stream<AppReleaseSignal> get appReleaseStream => const Stream.empty();
   final StreamController<SalesRealtimeMessage> sales =
       StreamController<SalesRealtimeMessage>.broadcast();
   final StreamController<CashRealtimeMessage> cash =

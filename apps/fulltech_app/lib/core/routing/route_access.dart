@@ -206,4 +206,32 @@ class RouteAccess {
 
     return Routes.profile;
   }
+
+  /// Back navigation must not redirect a restricted user to the same screen.
+  /// This chooses an existing permitted route; it never grants a permission.
+  static String? safeBackDestinationForUser({
+    required UserModel user,
+    required String currentLocation,
+    required String? preferredLocation,
+  }) {
+    if (preferredLocation == null) return null;
+    final currentPath = currentLocation.split('?').first;
+    for (var candidate in [
+      preferredLocation,
+      defaultHomeForUser(user),
+      Routes.profile,
+    ]) {
+      final originalCandidate = candidate;
+      final path = candidate.split('?').first;
+      // Resolve the same aliases as the router before checking access.
+      if (path == Routes.registrarVenta) candidate = Routes.cotizaciones;
+      if (path == Routes.home) candidate = defaultHomeForUser(user);
+      if (candidate.split('?').first == currentPath) continue;
+      final required = permissionForLocation(candidate);
+      if (required == null || hasUserPermission(user, required)) {
+        return originalCandidate;
+      }
+    }
+    return null;
+  }
 }

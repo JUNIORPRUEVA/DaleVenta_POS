@@ -8,6 +8,7 @@ import { Client } from "pg";
 import request from "supertest";
 import { AppModule } from "../app.module";
 import { PrismaService } from "../prisma/prisma.service";
+import { seedFiscalHttpPlans, assignFiscalHttpPlan } from "../testing/fiscal-http-plans";
 
 /**
  * E2E VERTICAL de e-CF: HTTP real → guardas de auth → servicio → PostgreSQL.
@@ -98,6 +99,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
     app = moduleRef.createNestApplication();
     await app.init();
     prisma = app.get(PrismaService);
+    await seedFiscalHttpPlans(prisma);
 
     unitId = `UNIT_${randomUUID().slice(0, 8)}`;
     await prisma.unitOfMeasure.create({
@@ -123,7 +125,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
   }, 120000);
 
   /** Empresa + administrador reales, creados por HTTP. */
-  async function registerTenant(suffix: string) {
+  async function registerTenant(suffix: string, fiscalPlan = true) {
     const email = `ecf-e2e-${Date.now()}-${suffix}@example.test`;
     const res = await http()
       .post("/auth/register-business")
@@ -141,6 +143,7 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
         country: "DO",
       })
       .expect(201);
+    if (fiscalPlan) await assignFiscalHttpPlan(prisma, res.body.activeCompany.id);
     return {
       email,
       token: res.body.accessToken as string,
@@ -148,6 +151,37 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
       companyId: res.body.activeCompany.id as string,
     };
   }
+
+  it("synchronizes two devices without legacy PUT loss and isolates another company", async () => {
+    const a = await registerTenant("ticket-sync-a");
+    const b = await registerTenant("ticket-sync-b");
+    const stamp = new Date().toISOString();
+    const ticket = (id: string) => ({ id, title: id, companyId: a.companyId,
+      createdAt: stamp, updatedAt: stamp, items: [{ productId: "fixture", qty: 1 }] });
+    const send = (method: "patch" | "put", token: string, tickets: unknown[]) =>
+      http()[method]("/sales/open-tickets").auth(token, { type: "bearer" })
+        .send({ tickets }).expect(200);
+    await Promise.all([
+      send("patch", a.token, [ticket("device-a")]),
+      send("patch", a.token, [ticket("device-b")]),
+    ]);
+    const legacy = await send("put", a.token, []);
+    expect(legacy.body.tickets.map((t: { id: string }) => t.id).sort())
+      .toEqual(["device-a", "device-b"]);
+    const read = await http().get("/sales/open-tickets")
+      .auth(a.token, { type: "bearer" }).expect(200);
+    expect(read.body.companyId).toBe(a.companyId);
+    expect(read.body.tickets).toHaveLength(2);
+    const other = await http().get("/sales/open-tickets")
+      .auth(b.token, { type: "bearer" }).expect(200);
+    expect(other.body.tickets).toEqual([]);
+    const deletedAt = new Date(Date.now() + 1000).toISOString();
+    await send("patch", a.token, [{ id: "device-a", deletedAt, updatedAt: deletedAt }]);
+    const stale = await send("put", a.token, [ticket("device-a")]);
+    expect(stale.body.tickets.find((t: { id: string }) => t.id === "device-a").deletedAt)
+      .toBe(deletedAt);
+    expect(await prisma.sale.count({ where: { companyId: a.companyId } })).toBe(0);
+  });
 
   /** Login real por HTTP: prueba que el backend nuevo autentica igual que antes. */
   async function login(email: string) {
@@ -305,6 +339,20 @@ uat("e-CF E2E HTTP + PostgreSQL desechable", () => {
   // ---------------------------------------------------------------------------
   // E31 — preparación desde una venta real
   // ---------------------------------------------------------------------------
+  it("registro Básico no habilita e-CF hasta contar con un plan autorizado", async () => {
+    const tenant = await registerTenant("basic-boundary", false);
+    const rights = await http().get("/license/entitlements")
+      .set("Authorization", `Bearer ${tenant.token}`).expect(200);
+    expect(rights.body).toMatchObject({ planCode: "basico", source: "plan", features: { ecf: false, taxes: false } });
+    const before = await prisma.ecfCompanyConfiguration.findUnique({ where: { companyId: tenant.companyId } });
+    const denied = await http().patch("/ecf/config")
+      .set("Authorization", `Bearer ${tenant.token}`).send({ enabled: true }).expect(403);
+    expect(denied.body).toMatchObject({ code: "PLAN_FEATURE_NOT_INCLUDED", feature: "ecf" });
+    expect(await prisma.ecfCompanyConfiguration.findUnique({ where: { companyId: tenant.companyId } })).toEqual(before);
+    await assignFiscalHttpPlan(prisma, tenant.companyId);
+    await enableEcf(tenant.token);
+  });
+
   it("E31: login real, prepara por HTTP, aparece en la bandeja y no se duplica", async () => {
     const tenant = await registerTenant("e31");
     const token = await login(tenant.email);

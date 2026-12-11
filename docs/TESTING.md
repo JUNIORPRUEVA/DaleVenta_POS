@@ -4,6 +4,28 @@ Last audited: 2026-09-02.
 
 CODE PASS is not automatically FUNCTIONAL PASS.
 
+## Updater release-signal acceptance (local candidate, 2026-12-10)
+
+- Unit/widget regression: from `apps/fulltech_app`,
+  `flutter test --no-pub test/core/app_update test/core/lifecycle test/core/api --concurrency=1`.
+- Real PostgreSQL/Socket.IO: from repository root,
+  `python scripts/uat/run_updater_signal_windows.py --postgres-only`.
+  Requires the owned `fullpos-final-review-pg-20261210` local container with its
+  matching ownership label, loopback port 55500 and isolated test database. The
+  launcher obtains credentials internally; never paste or log its database URL.
+- Native Windows: first `npm run api:build`, then
+  `python scripts/uat/run_updater_signal_windows.py` from repository root. The
+  launcher refuses to replace an existing process on local port 4004, starts
+  an explicit synthetic fixture and isolates Windows storage/process identity.
+  It exercises the real relay, native Flutter realtime bridge and manifest GET;
+  installers are not executed. The synthetic server requires opt-in and must
+  never be deployed. Evidence is saved in a unique ignored `.uat/updater-signal-*`.
+- Proxy: `node website/tests/desktop-updater-proxy.mjs` validates actual static
+  and runtime-generated NGINX routes in disposable local Docker containers.
+
+These tests do not establish a real affected client's DNS cause, Windows ACLs,
+production deployment success or a completed upgrade of a real installation.
+
 ## Test Locations
 
 - Flutter tests: `apps/fulltech_app/test`

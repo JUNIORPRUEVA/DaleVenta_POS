@@ -8,6 +8,7 @@ import 'package:daleventa_pos/features/onboarding/application/activation_control
 import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/company/company_settings_feedback.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
+import 'package:daleventa_pos/core/license/license_repository.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
@@ -216,6 +217,9 @@ Future<GoRouter> _pumpSettingsRouter(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
+        effectiveLicenseFeaturesProvider.overrideWith((ref, id) async => {
+          'ecf': true, 'taxes': true, 'uom': true, 'wholesale': true, 'multiWarehouse': true,
+        }),
         activationControllerProvider.overrideWith(
           InactiveActivationController.new,
         ),

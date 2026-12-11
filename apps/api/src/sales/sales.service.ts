@@ -1,3 +1,4 @@
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 import {
   BadRequestException,
   ConflictException,
@@ -44,6 +45,8 @@ import {
   CreateSaleReturnDto,
 } from "./dto/create-sale.dto";
 import { CreateSalePdfShareLinkDto } from "./dto/create-sale-pdf-share-link.dto";
+import { posTicketAlreadySettled, posTicketCheckoutIdentity } from "./pos-ticket-checkout";
+import { OpenSalesTicketsService } from "./open-sales-tickets.service";
 import { deriveCashTenderChange } from "./cash-change.util";
 import { resolveQuotationLineClassifications } from "./manual-item-classification.util";
 import { MONEY_EPSILON } from "../common/utils/sale-credit-payment.util";
@@ -254,9 +257,11 @@ export class SalesService {
     sourceProductId?: string | null;
     productName?: string | null;
     productNameSnapshot?: string | null;
+    manualItemType?: string | null;
+    itemTypeSnapshot?: string | null;
     qty: unknown;
     priceSoldUnit: unknown;
-  }) {
+  }, includeManualClassification = false) {
     const productId = item.productId?.trim() || null;
     const sourceProductId = item.sourceProductId?.trim() || null;
     const productName =
@@ -273,6 +278,8 @@ export class SalesService {
       productKey,
       qty: this.decimalSignature(item.qty, 6),
       priceSoldUnit: this.decimalSignature(item.priceSoldUnit, 2),
+      ...(includeManualClassification ? { manualItemType: productId || sourceProductId
+        ? null : item.manualItemType ?? item.itemTypeSnapshot ?? null } : {}),
     });
   }
 
@@ -284,11 +291,15 @@ export class SalesService {
       paymentMethod?: string | null;
       totalSold?: unknown;
       fiscalVoucherType?: string | null;
+      fiscalCustomerTaxId?: string | null;
+      fiscalCustomerName?: string | null;
+      posTicketId?: string | null;
       items?: Array<{
         productId?: string | null;
         productSource?: ProductSource | string | null;
         sourceProductId?: string | null;
         productNameSnapshot?: string | null;
+        itemTypeSnapshot?: string | null;
         qty: unknown;
         priceSoldUnit: unknown;
       }>;
@@ -296,10 +307,24 @@ export class SalesService {
     dto: CreateSaleDto,
   ) {
     const mismatches: string[] = [];
+    if (dto.posTicketId?.trim() && existing.posTicketId &&
+        dto.posTicketId.trim() !== existing.posTicketId) {
+      mismatches.push("posTicketId");
+    }
     const requestedCustomerId = dto.customerId?.trim() || null;
     const requestedCashSessionId = dto.originCashSessionId?.trim() || null;
     const requestedPaymentMethod = dto.paymentMethod?.trim() || "cash";
     const requestedVoucherType = dto.fiscalVoucherType?.trim() || null;
+    const requestedTaxId = dto.fiscalCustomerTaxId?.replace(/\D/g, "") || null;
+    const requestedFiscalName = dto.fiscalCustomerName?.trim() || null;
+    // A selected customer's snapshot overrides the optional free-form fiscal
+    // fields at creation. Replays must keep that same source of truth too.
+    if (!existing.customerId && requestedTaxId && requestedTaxId !== existing.fiscalCustomerTaxId?.replace(/\D/g, "")) {
+      mismatches.push("fiscalCustomerTaxId");
+    }
+    if (!existing.customerId && requestedFiscalName && requestedFiscalName !== existing.fiscalCustomerName?.trim()) {
+      mismatches.push("fiscalCustomerName");
+    }
 
     if (requestedCustomerId && existing.customerId !== requestedCustomerId) {
       mismatches.push("customerId");
@@ -336,11 +361,13 @@ export class SalesService {
     if (existingItems.length !== dto.items.length) {
       mismatches.push("items.length");
     } else {
+      const includeManualClassification = dto.items.some(item =>
+        !item.productId && !item.sourceProductId && Boolean(item.manualItemType));
       const existingSignatures = existingItems
-        .map((item) => this.saleItemReplaySignature(item))
+        .map((item) => this.saleItemReplaySignature(item, includeManualClassification))
         .sort();
       const requestedSignatures = dto.items
-        .map((item) => this.saleItemReplaySignature(item))
+        .map((item) => this.saleItemReplaySignature(item, includeManualClassification))
         .sort();
       for (let index = 0; index < requestedSignatures.length; index += 1) {
         if (requestedSignatures[index] !== existingSignatures[index]) {
@@ -1580,10 +1607,7 @@ export class SalesService {
         include: this.saleInclude(),
       });
       if (existingFromQuotation) {
-        if (dto.fiscalVoucherType?.trim() &&
-            dto.fiscalVoucherType.trim().toUpperCase() !== existingFromQuotation.fiscalVoucherType) {
-          throw new ConflictException("SALE_FISCAL_INTENT_MISMATCH");
-        }
+        this.assertIdempotentSaleReplayMatches(existingFromQuotation, dto);
         return existingFromQuotation;
       }
     }
@@ -1603,6 +1627,13 @@ export class SalesService {
         this.assertIdempotentSaleReplayMatches(existing, dto);
         return existing;
       }
+    }
+
+    const posTicketId = posTicketCheckoutIdentity(dto, requestMetadata);
+    if (posTicketId && await this.prisma.sale.findFirst({
+      where: { companyId, posTicketId }, select: { id: true },
+    })) {
+      throw posTicketAlreadySettled();
     }
 
     let customerFiscalSnapshot: {
@@ -2035,6 +2066,12 @@ export class SalesService {
       if (fiscal.posBlockingCode === "ECF_PREPARATION_PERMISSION_REQUIRED") {
         throw new ForbiddenException("No tienes permiso para preparar comprobantes electrónicos.");
       }
+      if (fiscal.posBlockingCode === 'PLAN_FEATURE_NOT_INCLUDED' || fiscal.posBlockingCode === 'PLAN_LIMIT_ECF_MONTHLY') {
+        throw new ForbiddenException({ code: fiscal.posBlockingCode,
+          message: fiscal.posBlockingCode === 'PLAN_LIMIT_ECF_MONTHLY'
+            ? 'Alcanzaste el cupo mensual de comprobantes electrónicos de tu plan.'
+            : 'Tu plan no incluye facturación electrónica. Revisa tus opciones en Planes.' });
+      }
       if (!fiscal.posReady || !fiscal.posAvailableTypes.includes(electronicType as "E31" | "E32")) {
         throw new ConflictException({ code: "ECF_SALE_NOT_READY", message: "El comprobante electrónico no está disponible. Revisa la habilitación y la numeración antes de cobrar." });
       }
@@ -2077,6 +2114,9 @@ export class SalesService {
     perf?.mark("pre_transaction");
     try {
       const sale = await this.prisma.$transaction(async (tx) => {
+        if (fiscalSettings.taxEnabled) {
+          await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes', tx);
+        }
         const electronic = electronicType === "E31" || electronicType === "E32";
         let sequenceExpiry: Date | null = null;
         if (electronic) {
@@ -2084,7 +2124,8 @@ export class SalesService {
           await tx.$queryRaw`SELECT company_id FROM ecf_company_configurations WHERE company_id = ${companyId}::uuid FOR SHARE`;
           const fiscal = await new EcfDocumentQueryService(this.prisma).capabilities(user, tx);
           if (!fiscal.posReady || !fiscal.posAvailableTypes.includes(electronicType)) {
-            throw new ConflictException("ECF_SALE_NOT_READY");
+            throw new ConflictException({ code: "ECF_SALE_NOT_READY",
+              message: "El comprobante electrónico no está disponible. Revisa la habilitación y la numeración antes de cobrar." });
           }
           if (electronicType === "E31") {
             sequenceExpiry = await new EcfSequenceService(this.prisma).e31Expiry(user, tx);
@@ -2115,6 +2156,7 @@ export class SalesService {
             userId: user.id,
             companyId,
             clientRequestId,
+            ...(posTicketId ? { posTicketId } : {}),
             sourceQuotationId,
             customerId,
             cashSessionId: originSession.id,
@@ -2294,9 +2336,18 @@ export class SalesService {
           const preparation = new EcfPreparationService(this.prisma);
           const input = { saleId: sale.id, paymentType: (paymentMethod === "credit" ? 2 : 1) as 1 | 2,
             incomeType: 1 as const, sequenceDueDate: sequenceExpiry?.toISOString().slice(0, 10) };
-          const prepared = electronicType === "E31"
-            ? await preparation.prepareFromSale(user, { ...input, documentType: "E31" }, tx)
-            : await preparation.prepareConsumoFromSale(user, { ...input, documentType: "E32" }, tx);
+          const preparationResult = electronicType === "E31"
+            ? preparation.prepareFromSale(user, { ...input, documentType: "E31" }, tx)
+            : preparation.prepareConsumoFromSale(user, { ...input, documentType: "E32" }, tx);
+          const prepared = await preparationResult.catch((error: unknown) => {
+            // Only local preparation inside this sale transaction is covered.
+            // Dispatch errors after a committed sale must remain uncertain.
+            if (error instanceof ConflictException && error.message === "ECF_EMISSION_CONTRACT_BLOCKED") {
+              throw new ConflictException({ code: "ECF_EMISSION_CONTRACT_BLOCKED",
+                message: "No se registró la venta. Revisa los datos fiscales de la factura antes de volver a cobrar." });
+            }
+            throw error;
+          });
           if (!prepared.ok) {
             throw new ConflictException({ code: prepared.code, message: prepared.safeMessage });
           }
@@ -2329,6 +2380,10 @@ export class SalesService {
           });
         }
 
+        if (posTicketId) {
+          await new OpenSalesTicketsService(this.prisma)
+            .closeSettledTicketInTransaction(tx, user, posTicketId);
+        }
         return createdSale;
       }, SALE_TRANSACTION_OPTIONS);
       perf?.mark("transaction");
@@ -2358,6 +2413,11 @@ export class SalesService {
         if (existing) {
           this.assertIdempotentSaleReplayMatches(existing, dto);
           return existing;
+        }
+        if (posTicketId && await this.prisma.sale.findFirst({
+          where: { companyId, posTicketId }, select: { id: true },
+        })) {
+          throw posTicketAlreadySettled();
         }
         throw new BadRequestException(
           "No se pudo registrar la venta porque ya existe una solicitud fiscal con el mismo identificador.",

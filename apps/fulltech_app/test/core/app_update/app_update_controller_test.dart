@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -14,6 +17,7 @@ import 'package:daleventa_pos/core/app_update/app_update_persistence.dart';
 import 'package:daleventa_pos/core/app_update/app_update_persistence_store.dart';
 import 'package:daleventa_pos/core/app_update/app_update_repository.dart';
 import 'package:daleventa_pos/features/account/account_menu_screens.dart';
+import 'package:daleventa_pos/core/theme/app_theme.dart';
 import 'package:daleventa_pos/core/app_update/update_downloader.dart';
 import 'package:daleventa_pos/core/app_update/update_restart_guard.dart';
 import 'package:daleventa_pos/core/app_update/update_signature_verifier.dart';
@@ -908,6 +912,39 @@ void main() {
   });
 
   group('AccountUpdatesScreen widget', () {
+    for (final width in [390.0, 1366.0]) {
+      testWidgets('updates has no monitoring controls at width $width', (tester) async {
+        tester.view.physicalSize = Size(width, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final output = Platform.environment['FULLPOS_UPDATES_QA_DIR'];
+        if (output != null) {
+          final bytes = File('assets/fonts/manrope/Manrope-Regular.ttf').readAsBytesSync();
+          await (FontLoader('Manrope')..addFont(Future.value(ByteData.sublistView(bytes)))).load();
+        }
+        final controller = WidgetAppUpdateController(_readyWidgetState());
+        await tester.pumpWidget(_settingsWidget(controller));
+        await tester.pumpAndSettle();
+        expect(find.text('Actualización actual'), findsOneWidget);
+        expect(find.text('Actualización pendiente'), findsOneWidget);
+        expect(find.text('Actualizar ahora'), findsOneWidget);
+        expect(find.textContaining('Guardian'), findsNothing);
+        expect(find.textContaining('Monitoreo'), findsNothing);
+        expect(find.byType(Switch), findsNothing);
+        expect(tester.takeException(), isNull);
+        if (output != null) {
+          await tester.runAsync(() async {
+            final view = tester.binding.renderViews.first;
+            // ignore: invalid_use_of_protected_member
+            final image = await (view.layer! as OffsetLayer).toImage(view.paintBounds);
+            final data = await image.toByteData(format: ui.ImageByteFormat.png);
+            await Directory(output).create(recursive: true);
+            await File('$output/updates-${width.toInt()}.png').writeAsBytes(data!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+      });
+    }
     testWidgets('READY shows safe user-facing update details', (tester) async {
       final controller = WidgetAppUpdateController(_readyWidgetState());
 
@@ -999,7 +1036,7 @@ Widget _settingsWidget(WidgetAppUpdateController controller) {
   return ProviderScope(
     key: UniqueKey(),
     overrides: [appUpdateProvider.overrideWith((ref) => controller)],
-    child: const MaterialApp(home: AccountUpdatesScreen()),
+    child: MaterialApp(theme: AppTheme.light, home: const AccountUpdatesScreen()),
   );
 }
 

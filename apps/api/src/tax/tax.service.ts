@@ -16,6 +16,7 @@ import {
   type TaxPriceMode,
 } from "./tax-calculation.service";
 import { UpdateFiscalSettingsDto, UpsertTaxDto } from "./tax.dto";
+import { LicenseEntitlementsService } from "../license/plans/license-entitlements.service";
 
 @Injectable()
 export class TaxService {
@@ -109,6 +110,9 @@ export class TaxService {
     this.requireAdmin(user);
     const companyId = requireTenant(user);
     return this.prisma.$transaction(async (tx) => {
+      const entitlements = new LicenseEntitlementsService(this.prisma);
+      if (dto.taxEnabled === true) await entitlements.assertFeatureAllowed(companyId, 'taxes', tx);
+      if (dto.ncfEnabled === true) await entitlements.assertFeatureAllowed(companyId, 'ecf', tx);
       let defaultTaxId = dto.defaultTaxId?.trim() || undefined;
       let defaultTaxRate =
         dto.defaultTaxRate === undefined

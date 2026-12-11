@@ -71,6 +71,7 @@ function step(overrides: Record<string, unknown> = {}) {
 
 function createPrismaMock() {
   const prisma = {
+    licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
     company: {
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       findUnique: jest.fn().mockResolvedValue({ id: companyId }),
