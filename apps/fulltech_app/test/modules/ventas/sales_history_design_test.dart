@@ -4,6 +4,7 @@ import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/routing/routes.dart';
+import 'package:daleventa_pos/core/routing/app_navigator.dart';
 import 'package:daleventa_pos/modules/ventas/data/ventas_repository.dart';
 import 'package:daleventa_pos/modules/ventas/sales_models.dart';
 import 'package:daleventa_pos/modules/ventas/tpv_sales_history_screen.dart';
@@ -174,6 +175,7 @@ Future<void> _pump(
 }
 
 void main() {
+  tearDown(AppNavigator.resetBackHistoryForTesting);
   setUpAll(() async {
     await initializeDateFormatting('es_DO');
     final font = FontLoader('Manrope');
@@ -437,6 +439,31 @@ void main() {
       );
       expect(repo.loads, 1);
       expect(tester.takeException(), isNull);
+    });
+  }
+  for (final width in [390.0, 1280.0]) {
+    testWidgets('el header real del historial permite salir con Facturación restringida a $width', (tester) async {
+      final router = GoRouter(initialLocation: Routes.ventasLista, routes: [
+        GoRoute(path: Routes.ventasLista, builder: (_, __) => const TpvSalesHistoryScreen()),
+        GoRoute(path: Routes.profile, builder: (_, __) => const Scaffold(body: Text('Perfil autorizado'))),
+      ]);
+      final user = UserModel(id: 'restricted-fixture', email: 'restricted@example.test',
+        nombreCompleto: 'Cajero de prueba', telefono: '', role: 'CAJERO',
+        companyId: 'fixture-company', userPermissions: const {
+          'viewQuotes': false, 'viewClients': false, 'viewSales': true,
+        });
+      try {
+        await _pump(tester, Size(width, 900), _Repository(), router: router, user: user);
+        expect(find.text('Historial de ventas'), findsOneWidget);
+        await tester.tap(find.byTooltip('Regresar'));
+        await tester.pumpAndSettle();
+        expect(router.routerDelegate.currentConfiguration.uri.path, Routes.profile);
+        expect(find.text('Perfil autorizado'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        router.dispose();
+      }
     });
   }
 }

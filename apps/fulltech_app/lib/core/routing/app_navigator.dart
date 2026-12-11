@@ -1,7 +1,10 @@
 import 'package:daleventa_pos/core/widgets/mobile_action_icon.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../auth/auth_provider.dart';
+import 'route_access.dart';
 import 'routes.dart';
 
 class AppNavigator {
@@ -27,7 +30,8 @@ class AppNavigator {
     if (router?.canPop() ?? false) return true;
 
     final location = currentLocation(context);
-    if (_effectiveFallbackRouteForContext(context, location) != null) {
+    if (_safeFallbackForContext(context, location,
+        _effectiveFallbackRouteForContext(context, location)) != null) {
       return true;
     }
 
@@ -52,16 +56,20 @@ class AppNavigator {
     String? fallbackRoute,
     String tooltip = 'Regresar',
   }) {
-    final fallback =
+    final rawFallback =
         fallbackRoute ??
         _effectiveFallbackRouteForContext(context, currentLocation(context)) ??
         backDestinationFor(currentLocation(context));
+    final fallback = _safeFallbackForContext(
+      context, currentLocation(context), rawFallback,
+    );
     if (!canGoBack(context) && fallback == null) return null;
 
     return IconButton(
       tooltip: tooltip,
       icon: const MobileActionIcon(Icons.arrow_back_rounded),
-      onPressed: () => goBack(context, fallbackRoute: fallback),
+      // Recheck the current session when tapped, including changed permissions.
+      onPressed: () => goBack(context, fallbackRoute: rawFallback),
     );
   }
 
@@ -97,12 +105,13 @@ class AppNavigator {
     final location = router == null
         ? currentLocation(context)
         : (_routerLocation(router) ?? currentLocation(context));
-    final fallback =
+    final rawFallback =
         fallbackRoute ?? _effectiveFallbackRouteForContext(context, location);
+    final fallback = _safeFallbackForContext(context, location, rawFallback);
 
     if (router != null &&
         fallback != null &&
-        _mustPreferExplicitFallback(location)) {
+        (_mustPreferExplicitFallback(location) || fallback != rawFallback)) {
       _consumeBackFallback(location, fallback);
       router.go(fallback);
       return;
@@ -139,11 +148,12 @@ class AppNavigator {
     final location = router == null
         ? currentLocation(context)
         : (_routerLocation(router) ?? currentLocation(context));
-    final shellFallback = _effectiveFallbackRouteForContext(context, location);
+    final rawFallback = _effectiveFallbackRouteForContext(context, location);
+    final shellFallback = _safeFallbackForContext(context, location, rawFallback);
 
     if (router != null &&
         shellFallback != null &&
-        _mustPreferExplicitFallback(location)) {
+        (_mustPreferExplicitFallback(location) || shellFallback != rawFallback)) {
       _consumeBackFallback(location, shellFallback);
       router.go(shellFallback);
       return false;
@@ -169,7 +179,9 @@ class AppNavigator {
       return false;
     }
 
-    final fallback = shellFallback ?? _shellHomeFallbackFor(location);
+    final fallback = shellFallback ?? _safeFallbackForContext(
+      context, location, _shellHomeFallbackFor(location),
+    );
     if (fallback != null && router != null) {
       _consumeBackFallback(location, fallback);
       router.go(fallback);
@@ -219,6 +231,24 @@ class AppNavigator {
       return Routes.cotizaciones;
     }
     return effectiveFallbackRouteFor(normalized);
+  }
+
+  static String? _safeFallbackForContext(
+    BuildContext context, String location, String? fallback,
+  ) {
+    ProviderContainer container;
+    try {
+      container = ProviderScope.containerOf(context, listen: false);
+    } on StateError {
+      // Standalone/non-authenticated navigation can exist outside Riverpod.
+      // The router still enforces its access rules in those contexts.
+      return fallback;
+    }
+    final user = container.read(authStateProvider).user;
+    if (user == null) return fallback;
+    return RouteAccess.safeBackDestinationForUser(
+      user: user, currentLocation: location, preferredLocation: fallback,
+    );
   }
 
   static String? fallbackRouteFor(String location) {
