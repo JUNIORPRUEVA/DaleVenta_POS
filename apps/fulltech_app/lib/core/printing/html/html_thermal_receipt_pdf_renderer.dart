@@ -69,6 +69,8 @@ class HtmlThermalReceiptPdfRenderer {
               _fiscal(receipt),
               _client(receipt),
               _items(receipt),
+              if (receipt.unitLegend case final legend?)
+                pw.Text(legend, style: _style(7)),
               _totals(receipt),
               _payment(receipt),
               _notes(receipt),
@@ -261,7 +263,6 @@ class HtmlThermalReceiptPdfRenderer {
                 pw.Text(_money(item.total), style: _style(8, bold: true)),
               ],
             ),
-            pw.Text('ITBIS: ${_money(item.taxAmount)}', style: _style(7)),
             if (item.discount > 0)
               pw.Text('Descuento: ${_money(item.discount)}', style: _style(7)),
           ],
@@ -304,7 +305,11 @@ class HtmlThermalReceiptPdfRenderer {
               border: pw.Border(bottom: pw.BorderSide(width: 0.25)),
             ),
             children: [
-              _tableCell(item.qtyText, align: pw.TextAlign.center),
+              _tableCell(
+                item.qtyText,
+                align: pw.TextAlign.center,
+                keepFontSize: receipt.ecf != null,
+              ),
               pw.Padding(
                 padding: pw.EdgeInsets.symmetric(
                   vertical: 2,
@@ -313,7 +318,7 @@ class HtmlThermalReceiptPdfRenderer {
                 child: pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    if (_wideRoll)
+                    if (_wideRoll && receipt.ecf == null)
                       _singleLine(_clean(item.name), size: 8.6, bold: true)
                     else
                       pw.Text(
@@ -324,11 +329,6 @@ class HtmlThermalReceiptPdfRenderer {
                       pw.Text(
                         'Desc. -${_money(item.discount)}',
                         style: _style(7.5),
-                      ),
-                    if (receipt.ecf != null)
-                      pw.Text(
-                        'ITBIS: ${_money(item.taxAmount)}',
-                        style: _style(7),
                       ),
                   ],
                 ),
@@ -595,10 +595,11 @@ class HtmlThermalReceiptPdfRenderer {
     String text, {
     pw.TextAlign align = pw.TextAlign.left,
     double fontSize = 8,
+    bool keepFontSize = false,
   }) {
     return pw.Padding(
       padding: const pw.EdgeInsets.symmetric(vertical: 2, horizontal: 1.4),
-      child: _wideRoll
+      child: _wideRoll && !keepFontSize
           ? _singleLine(text, size: fontSize, align: align)
           : pw.Text(text, textAlign: align, style: _style(fontSize)),
     );
