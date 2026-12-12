@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/auth/auth_repository.dart';
@@ -9,18 +10,24 @@ import 'package:daleventa_pos/core/auth/token_storage.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
+import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/theme/app_theme.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
+import 'package:daleventa_pos/core/widgets/responsive_shell.dart';
 import 'package:daleventa_pos/features/price_lists/data/price_lists_repository.dart';
 import 'package:daleventa_pos/modules/cotizaciones/cotizacion_models.dart';
 import 'package:daleventa_pos/modules/cotizaciones/cotizaciones_screen.dart';
+import 'package:daleventa_pos/modules/cotizaciones/data/billing_ticket_sync.dart';
+import 'package:daleventa_pos/modules/cotizaciones/presentation/widgets/sales_ticket_bar.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _productId = '11111111-1111-4111-8111-111111111111';
 
@@ -44,12 +51,33 @@ class _MemoryStorage extends TokenStorage {
 class _Responses implements HttpClientAdapter {
   _Responses(this.expiredSession);
   final bool expiredSession;
+  Map<String, dynamic> tickets = {'activeId': null, 'tickets': <dynamic>[]};
+  int ticketReads = 0;
+  int ticketWrites = 0;
   @override
   Future<ResponseBody> fetch(
     RequestOptions request,
     Stream<Uint8List>? stream,
     Future<void>? cancel,
   ) async {
+    if (request.path.contains('open-tickets')) {
+      if (request.method == 'GET') {
+        ticketReads++;
+      } else {
+        ticketWrites++;
+        tickets = mergeBillingDraftSnapshots(
+          remote: tickets,
+          local: Map<String, dynamic>.from(request.data as Map),
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode(tickets),
+        200,
+        headers: {
+          Headers.contentTypeHeader: [Headers.jsonContentType],
+        },
+      );
+    }
     final expired = expiredSession && request.path.contains('resolve');
     return ResponseBody.fromString(
       jsonEncode(
@@ -133,6 +161,8 @@ class _PendingPricing extends PriceListsRepository {
 Future<_PendingPricing> _pumpBilling(
   WidgetTester tester, {
   bool expiredSession = false,
+  _Responses? responses,
+  bool showTicketFooter = false,
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.physicalSize = const Size(1280, 900);
@@ -143,7 +173,7 @@ Future<_PendingPricing> _pumpBilling(
   final storage = _MemoryStorage();
   final events = AuthSessionEvents();
   final dio = Dio(BaseOptions(baseUrl: 'https://billing.example.test'));
-  dio.httpClientAdapter = _Responses(expiredSession);
+  dio.httpClientAdapter = responses ?? _Responses(expiredSession);
   if (expiredSession) {
     dio.interceptors.add(AuthInterceptor(storage, events, dio));
   }
@@ -182,15 +212,25 @@ Future<_PendingPricing> _pumpBilling(
       ),
     ],
   );
+  final editor = CotizacionesScreen(
+    initialQuotation: quotation,
+    returnSavedQuotation: true,
+  );
+  final router = showTicketFooter ? GoRouter(routes: [GoRoute(
+    path: '/',
+    builder: (context, state) => Column(children: [
+      Expanded(child: editor),
+      Consumer(builder: (context, ref, child) =>
+        ref.watch(desktopShellFooterContentProvider)?.builder(context) ??
+          const SizedBox.shrink()),
+    ]),
+  )]) : null;
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: MaterialApp(
+      child: router != null ? MaterialApp.router(theme: AppTheme.light, routerConfig: router) : MaterialApp(
         theme: AppTheme.light,
-        home: CotizacionesScreen(
-          initialQuotation: quotation,
-          returnSavedQuotation: true,
-        ),
+        home: editor,
       ),
     ),
   );
@@ -201,6 +241,7 @@ Future<_PendingPricing> _pumpBilling(
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
     container.dispose();
+    router?.dispose();
     dio.close(force: true);
   });
   return pricing;
@@ -235,13 +276,98 @@ void main() {
       ..addFont(rootBundle.load('assets/fonts/manrope/Manrope-Bold.ttf'));
     await loader.load();
   });
-  testWidgets('an empty remote ticket snapshot preserves the quotation being opened', (tester) async {
-    await _pumpBilling(tester);
-    expect(find.byTooltip('Quitar de la venta'), findsOneWidget);
-    expect(find.byTooltip('Sumar unidad'), findsOneWidget);
-    expect(find.text('Cable de prueba'), findsWidgets);
-    expect(tester.takeException(), isNull);
-  });
+  testWidgets(
+    'an empty remote ticket snapshot preserves the quotation being opened',
+    (tester) async {
+      await _pumpBilling(tester);
+      expect(find.byTooltip('Quitar de la venta'), findsOneWidget);
+      expect(find.byTooltip('Sumar unidad'), findsOneWidget);
+      expect(find.text('Cable de prueba'), findsWidgets);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'new empty ticket survives save and periodic server refresh on Windows',
+    (tester) async {
+      sqfliteFfiInit();
+      final previousFactory = databaseFactoryOrNull;
+      databaseFactory = databaseFactoryFfi;
+      late Directory isolated;
+      late String previousPath;
+      await tester.runAsync(() async {
+        await OfflineStore.instance.closeForTesting();
+        previousPath = await getDatabasesPath();
+        isolated = await Directory.systemTemp.createTemp('fullpos-empty-ticket-');
+        await databaseFactory.setDatabasesPath(isolated.path);
+        await OfflineStore.instance.readCacheEntry('warmup');
+      });
+      addTearDown(() async {
+        await OfflineStore.instance.closeForTesting();
+        await for (final file in isolated.list()) {
+          if (file is File && file.path.endsWith('.db')) {
+            final database = await databaseFactory.openDatabase(file.path);
+            await database.close();
+          }
+        }
+        await databaseFactory.setDatabasesPath(previousPath);
+        databaseFactoryOrNull = previousFactory;
+        final resolved = await isolated.resolveSymbolicLinks();
+        final temp = await Directory.systemTemp.resolveSymbolicLinks();
+        if (!resolved.startsWith('$temp${Platform.pathSeparator}fullpos-empty-ticket-')) {
+          throw StateError('Refusing to remove a directory outside this fixture');
+        }
+        await isolated.delete(recursive: true);
+      });
+      final responses = _Responses(false);
+      await _pumpBilling(tester, responses: responses, showTicketFooter: true);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+      await tester.pump();
+      expect(find.byTooltip('Quitar de la venta'), findsOneWidget);
+      final initialCount = tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).ticketCount;
+      await tester.tap(find.byTooltip('Nuevo ticket'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byTooltip('Quitar de la venta'), findsNothing);
+      expect(tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).ticketCount, initialCount + 1);
+      expect(tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).activeTicketIndex, 0);
+      final writesBefore = responses.ticketWrites;
+      await tester.tap(find.byTooltip('Nuevo ticket'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(responses.ticketWrites, greaterThan(writesBefore));
+      expect(tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).ticketCount, initialCount + 2);
+      expect(find.byTooltip('Quitar de la venta'), findsNothing);
+      final readsBefore = responses.ticketReads;
+      await tester.pump(const Duration(minutes: 2));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(responses.ticketReads, greaterThan(readsBefore));
+      expect(tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).ticketCount, initialCount + 2);
+      expect(tester.widget<SalesTicketBar>(find.byType(SalesTicketBar)).activeTicketIndex, 0);
+      expect(find.byTooltip('Quitar de la venta'), findsNothing);
+      expect(
+        (responses.tickets['tickets'] as List).where(
+          (r) => (r['items'] as List).isNotEmpty,
+        ),
+        isNotEmpty,
+      );
+      expect(
+        (responses.tickets['tickets'] as List).any(
+          (r) => billingTicketIsPristine(Map<String, dynamic>.from(r)),
+        ),
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
 
   testWidgets('typed quantity in the line editor requests the wholesale tier', (
     tester,

@@ -120,6 +120,7 @@ List<BillingTicketRow> mergeBillingTicketRows({
   required Iterable<BillingTicketRow> existing,
   required Iterable<BillingTicketRow> incoming,
   DateTime? now,
+  Set<String> retainedPristineTicketIds = const {},
 }) {
   final byId = <String, BillingTicketRow>{};
   for (final row in existing) {
@@ -138,11 +139,16 @@ List<BillingTicketRow> mergeBillingTicketRows({
 
   final reference = (now ?? DateTime.now()).toUtc();
   final merged = <BillingTicketRow>[];
-  for (final row in byId.values) {    if (!billingTicketIsTombstone(row) && billingTicketIsPristine(row)) {
+  for (final row in byId.values) {
+    if (!billingTicketIsTombstone(row) &&
+        billingTicketIsPristine(row) &&
+        !retainedPristineTicketIds.contains(billingTicketId(row))) {
       continue;
-    }    if (billingTicketIsTombstone(row)) {
+    }
+    if (billingTicketIsTombstone(row)) {
       final deletedAt = billingTicketTime(row['deletedAt']);
-      if (row['closedBySale'] != true && deletedAt != null &&
+      if (row['closedBySale'] != true &&
+          deletedAt != null &&
           reference.difference(deletedAt) > billingTicketTombstoneRetention) {
         continue;
       }
@@ -174,18 +180,34 @@ Map<String, dynamic> mergeBillingDraftSnapshots({
   required Map<String, dynamic>? local,
   DateTime? now,
   String? companyId,
+  // Only the editor/cache retains its own empty tabs. Shared snapshots still
+  // exclude pristine tickets, and explicit server closures remain authoritative.
+  bool retainLocalPristineTickets = false,
 }) {
   final serverRows = _rowsOf(remote, companyId).toList(growable: false);
-  final settledIds = serverRows.where((row) =>
-      row['closedBySale'] == true && billingTicketIsTombstone(row))
-      .map(billingTicketId).whereType<String>().toSet();
+  final localRows = _rowsOf(local, companyId).toList(growable: false);
+  final settledIds = serverRows
+      .where(
+        (row) => row['closedBySale'] == true && billingTicketIsTombstone(row),
+      )
+      .map(billingTicketId)
+      .whereType<String>()
+      .toSet();
   final merged = mergeBillingTicketRows(
     existing: serverRows,
     // A confirmed server settlement wins even over an incorrectly future-dated
     // local edit. Local flags alone never establish that a ticket was paid.
-    incoming: _rowsOf(local, companyId).where((row) =>
-        !settledIds.contains(billingTicketId(row))),
+    incoming: localRows.where(
+      (row) => !settledIds.contains(billingTicketId(row)),
+    ),
     now: now,
+    retainedPristineTicketIds: retainLocalPristineTickets
+        ? localRows
+              .where(billingTicketIsPristine)
+              .map(billingTicketId)
+              .whereType<String>()
+              .toSet()
+        : const {},
   );
   final activeIds = <String>{};
   for (final row in merged) {

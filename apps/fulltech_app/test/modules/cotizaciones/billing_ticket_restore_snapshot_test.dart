@@ -129,7 +129,7 @@ void main() {
       expect(selected?['activeId'], 'local-ticket');
     });
 
-    test('adopta el ticket remoto con contenido frente a un local vacio', () {
+    test('conserva el ticket local vacio activo junto al remoto con contenido', () {
       final remote = {
         'activeId': 'remote-ticket',
         'tickets': [
@@ -157,9 +157,9 @@ void main() {
       );
       final rows = (selected?['tickets'] as List).whereType<Map>().toList();
 
-      expect(rows, hasLength(1));
-      expect(rows.single['id'], 'remote-ticket');
-      expect(selected?['activeId'], 'remote-ticket');
+      expect(rows, hasLength(2));
+      expect(rows.map((row) => row['id']), containsAll(['local-ticket', 'remote-ticket']));
+      expect(selected?['activeId'], 'local-ticket');
     });
 
     test('para el mismo ticket gana la version mas reciente', () {
