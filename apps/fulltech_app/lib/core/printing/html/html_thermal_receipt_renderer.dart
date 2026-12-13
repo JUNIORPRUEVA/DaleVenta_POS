@@ -407,7 +407,7 @@ body {
 
   String _items(ThermalReceiptViewModel receipt) {
     if (receipt.ecf != null && paperWidthMm == 58) {
-      return '<section><strong>DETALLE</strong>${receipt.items.map((item) => '<div style="padding:1mm 0;border-bottom:1px solid #ccc"><div>${_escape(item.name)}</div><div style="display:flex;justify-content:space-between"><span>${_escape(item.qtyText)} x ${_escape(_money(item.unitPrice))}</span><strong>${_escape(_money(item.total))}</strong></div><div>ITBIS: ${_escape(_money(item.taxAmount))}</div>${item.discount > 0 ? '<div>Descuento: ${_escape(_money(item.discount))}</div>' : ''}</div>').join()}</section>';
+      return '<section><strong>DETALLE</strong>${receipt.items.map((item) => '<div style="padding:1mm 0;border-bottom:1px solid #ccc"><div>${_escape(item.name)}</div><div style="display:flex;justify-content:space-between"><span>${_escape(item.qtyText)} x ${_escape(_money(item.unitPrice))}</span><strong>${_escape(_money(item.total))}</strong></div>${item.discount > 0 ? '<div>Descuento: ${_escape(_money(item.discount))}</div>' : ''}</div>').join()}</section>';
     }
     final rows = receipt.items.map((item) {
       final discount = item.discount > 0

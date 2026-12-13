@@ -104,12 +104,31 @@ void main() {
     expect(engine.state.pendingAttempts, 0);
     expect(engine.state.nextRunAt, isNull);
   });
+  test(
+    'a server 429 stops the entire ninety-operation pass, including manual retries',
+    () async {
+      attempts = List.generate(90, (i) => attempt('req-$i'));
+      nextResponse = {
+        'status': 'UNKNOWN',
+        'clientRequestId': 'req-0',
+        'guidance': 'LOOKUP_HTTP_429',
+        'retryAfterSeconds': 120,
+      };
+      final engine = buildEngine();
+      await engine.runOnce();
+      expect(lookups, 1);
+      expect(engine.state.nextRunAt, now.add(const Duration(seconds: 120)));
+      await engine.runOnce(trigger: RecoveryTrigger.manual);
+      expect(lookups, 1);
+      expect(attempts, hasLength(90));
+    },
+  );
 
   test('CONFIRMED resuelve el intento automáticamente', () async {
     attempts = [attempt('req-1')];
     nextResponse = {
       'status': 'CONFIRMED',
-        'matchesExpected': true,
+      'matchesExpected': true,
       'clientRequestId': 'req-1',
       'sale': {'id': 'sale-1', 'totalSold': 50.0, 'paymentMethod': 'cash'},
       'guidance': 'ALREADY_REGISTERED',
@@ -200,9 +219,19 @@ void main() {
       final outcome = await engine.runOnce(trigger: RecoveryTrigger.manual);
       expect(outcome, RecoveryRunOutcome.deferred);
       expect(lookups, 0, reason: 'no se martillea el servidor');
-      expect(await engine.runOnce(trigger: RecoveryTrigger.manual), RecoveryRunOutcome.deferred);
-      expect(await engine.runOnce(trigger: RecoveryTrigger.connectivityRestored), RecoveryRunOutcome.deferred);
-      expect(lookups, 0, reason: 'manual y reconexión tampoco saltan Retry-After');
+      expect(
+        await engine.runOnce(trigger: RecoveryTrigger.manual),
+        RecoveryRunOutcome.deferred,
+      );
+      expect(
+        await engine.runOnce(trigger: RecoveryTrigger.connectivityRestored),
+        RecoveryRunOutcome.deferred,
+      );
+      expect(
+        lookups,
+        0,
+        reason: 'manual y reconexión tampoco saltan Retry-After',
+      );
 
       now = now.add(const Duration(minutes: 3));
       expect(engine.shouldRunNow(RecoveryTrigger.manual), isTrue);

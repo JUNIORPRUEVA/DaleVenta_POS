@@ -105,7 +105,11 @@ class _AdminAuthorizationDialogState
       if (!mounted) return;
       final routeLocation = widget.routeLocation;
       if (routeLocation == null || routeLocation.trim().isEmpty) {
-        controller.authorizeAction(duration.duration, duration.token);
+        controller.authorizeAction(
+          duration.duration,
+          duration.token,
+          permissionName: widget.scope,
+        );
       } else {
         controller.authorizeRoute(
           duration.duration,

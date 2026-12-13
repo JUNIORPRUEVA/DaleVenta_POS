@@ -244,8 +244,15 @@ export class PriceListsService {
       unitPrice: Prisma.Decimal | number | string;
       appliedPriceListId?: string | null;
       appliedPricingRuleId?: string | null;
+      manualUnitPriceOverride?: boolean;
     }>;
   }) {
+    const canOverride = input.user.role === Role.ADMIN ||
+      this.normalizeBooleanMap(input.user.userPermissions).applyDiscounts === true ||
+      input.user.authorizedPermissions?.includes("applyDiscounts") === true;
+    if (input.lines.some((line) => line.manualUnitPriceOverride === true) && !canOverride) {
+      throw new ForbiddenException("No tienes permiso para aplicar descuentos.");
+    }
     const company = await this.prisma.company.findUnique({
       where: { id: input.companyId },
       select: { wholesalePriceListsEnabled: true },
@@ -359,7 +366,8 @@ export class PriceListsService {
         continue;
       }
       const submitted = new Prisma.Decimal(line.unitPrice).toDecimalPlaces(2);
-      if (submitted.minus(result.unitPrice).abs().gt("0.009")) {
+      const manualOverride = line.manualUnitPriceOverride === true;
+      if (!manualOverride && submitted.minus(result.unitPrice).abs().gt("0.009")) {
         throw new BadRequestException(
           `El precio del item #${line.index + 1} no coincide con la lista aplicada.`,
         );
@@ -369,9 +377,15 @@ export class PriceListsService {
         priceListName: selected.name,
         ruleId: result.ruleId,
         ruleMode: result.ruleMode,
-        unitPrice: result.unitPrice,
-        originalUnitPrice: result.originalUnitPrice,
+        unitPrice: manualOverride ? submitted : result.unitPrice,
+        originalUnitPrice: manualOverride
+          ? Prisma.Decimal.max(result.originalUnitPrice, submitted)
+          : result.originalUnitPrice,
         snapshot: {
+          ...(manualOverride ? {
+            manualUnitPriceOverride: true,
+            resolvedListUnitPrice: result.unitPrice.toString(),
+          } : {}),
           priceListId: selected.id,
           priceListName: selected.name,
           ruleId: result.ruleId,
@@ -559,7 +573,6 @@ export class PriceListsService {
 
   private canSelectManualPriceList(user: TenantUser) {
     if (user.role === Role.ADMIN || user.role === Role.ASISTENTE) return true;
-    if (user.adminAuthorized === true) return true;
     if (user.authorizedPermissions?.includes("selectManualPriceList")) {
       return true;
     }

@@ -6,6 +6,11 @@ import type {
 import { dec, money, sumMoney, type EcfDecimalInput } from "../fiscal-core/ecf-money";
 import type { EcfSaleSnapshot, EcfSaleSnapshotLine } from "../pos/ecf-sale-adapter";
 import { fiscalFailure, type EcfFiscalResult } from "../pos/ecf-sale-fiscal.policy";
+import { allocateRefundMoney, RefundMoneyAllocationError } from "../../common/utils/refund-money-allocation";
+import { EcfLineRepresentationError, representEcfLine } from "../fiscal-core/ecf-line-representation";
+
+export type EcfRefundLineAmounts = { lineNumber: number; quantity: string;
+  total: string; tax: string; base: string; exempt: string };
 
 export type EcfRefundKind = "TOTAL" | "PARTIAL";
 
@@ -54,7 +59,7 @@ export function totalsForLines(lines: EcfLine[]): EcfTotals {
   );
   const discountAmount = sumMoney(lines.map((line) => line.discountAmount ?? 0));
   const itbisAmount = sumMoney(
-    lines.map((line, index) => money(net[index].mul(line.taxRate))),
+    lines.map((line, index) => line.taxAmount !== undefined ? money(line.taxAmount) : money(net[index].mul(line.taxRate))),
   );
   return {
     subtotal: subtotal.toFixed(2),
@@ -77,6 +82,8 @@ export function buildCreditLines(input: {
   originalLines: EcfSaleSnapshotLine[];
   refundKind: EcfRefundKind;
   requested?: EcfCreditLineRequest[];
+  /** Internal, tenant-scoped persisted refund evidence; never accepted from HTTP. */
+  refundAmounts?: EcfRefundLineAmounts[];
 }): EcfFiscalResult<{ lines: EcfLine[]; totals: EcfTotals }> {
   if (input.originalLines.length === 0) {
     return fiscalFailure(
@@ -85,7 +92,7 @@ export function buildCreditLines(input: {
     );
   }
 
-  if (input.refundKind === "TOTAL") {
+  if (input.refundKind === "TOTAL" && !input.refundAmounts) {
     // Nota total: se acredita íntegramente lo facturado, línea por línea.
     const lines: EcfLine[] = input.originalLines.map((line, index) => ({
       lineNumber: index + 1,
@@ -96,11 +103,13 @@ export function buildCreditLines(input: {
       discountAmount: line.discountAmount ?? 0,
       taxCategory: line.taxCategory,
       taxRate: rateFor(line.taxCategory),
+      ...(line.taxAmount !== undefined ? { taxAmount: line.taxAmount } : {}),
     }));
     return { ok: true, value: { lines, totals: totalsForLines(lines) } };
   }
 
-  const requested = input.requested ?? [];
+  const requested = input.refundKind === "TOTAL" ? input.originalLines.map((line, index) =>
+    ({ lineNumber: index + 1, quantity: line.quantity })) : input.requested ?? [];
   if (requested.length === 0) {
     return fiscalFailure(
       "ECF_CREDIT_LINES_REQUIRED",
@@ -135,25 +144,51 @@ export function buildCreditLines(input: {
       );
     }
 
-    // Se mantiene el precio unitario del original y se ajusta el descuento para
-    // que `cantidad × unitPrice − descuento` reproduzca exactamente la parte
-    // proporcional del importe facturado. Sin impuestos recalculados.
-    const originalNet = lineNet(original);
-    const ratio = requestedQty.div(originalQty);
-    const scaledNet = originalNet.mul(ratio);
-    const grossRequested = requestedQty.mul(original.unitPrice);
-    const scaledDiscount = money(grossRequested.minus(scaledNet));
+  }
 
-    lines.push({
-      lineNumber: request.lineNumber,
-      name: original.name,
-      goodServiceIndicator: original.goodServiceIndicator,
-      quantity: requestedQty.toString(),
-      unitPrice: original.unitPrice,
-      discountAmount: scaledDiscount.toFixed(2),
-      taxCategory: original.taxCategory,
-      taxRate: rateFor(original.taxCategory),
-    });
+  let amounts = input.refundAmounts;
+  if (!amounts) {
+    try {
+      const allocated = allocateRefundMoney({ originals: input.originalLines.map((line, index) => {
+        const net = lineNet(line), tax = money(line.taxAmount ?? net.mul(rateFor(line.taxCategory)));
+        return { id: String(index + 1), qty: line.quantity, subtotalSold: net.plus(tax), taxAmount: tax,
+          taxRate: rateFor(line.taxCategory), taxExempt: line.taxCategory === "EXEMPT",
+          subtotalCost: 0, grossAmount: money(dec(line.quantity).mul(line.unitPrice)), lineDiscountAmount: line.discountAmount ?? 0 };
+      }), requested: requested.map(row => ({ saleItemId: String(row.lineNumber), qty: row.quantity })) });
+      amounts = requested.map(row => {
+        const amount = allocated.get(String(row.lineNumber))!;
+        return { lineNumber: row.lineNumber, quantity: String(row.quantity), total: amount.total.toFixed(2),
+          tax: amount.tax.toFixed(2), base: amount.base.toFixed(2), exempt: amount.exempt.toFixed(2) };
+      });
+    } catch (error) {
+      if (!(error instanceof RefundMoneyAllocationError)) throw error;
+      return fiscalFailure(error.message, "Los importes acreditables necesitan revisión antes de preparar la nota.");
+    }
+  }
+  if (amounts.length !== requested.length || new Set(amounts.map(row => row.lineNumber)).size !== amounts.length) {
+    return fiscalFailure("ECF_REFUND_TOTALS_MISMATCH", "La devolución no coincide con las partidas acreditables.");
+  }
+  for (const request of requested) {
+    const original = input.originalLines[request.lineNumber - 1];
+    const amount = amounts.find(row => row.lineNumber === request.lineNumber);
+    if (!amount || !dec(amount.quantity).eq(request.quantity) ||
+      [amount.total, amount.tax, amount.base, amount.exempt].some(value => !dec(value).isFinite() || dec(value).lt(0) || !dec(value).eq(money(value))) ||
+      !dec(amount.base).plus(amount.exempt).plus(amount.tax).eq(amount.total) ||
+      (original.taxCategory === "EXEMPT" ? !dec(amount.base).isZero() || !dec(amount.tax).isZero() : !dec(amount.exempt).isZero())) {
+      return fiscalFailure("ECF_REFUND_TOTALS_MISMATCH", "Los importes fiscales no coinciden con la devolución registrada.");
+    }
+    const net = dec(amount.base).plus(amount.exempt);
+    let represented: ReturnType<typeof representEcfLine>;
+    try { represented = representEcfLine({ quantity: request.quantity, unitPrice: net.div(request.quantity), discountAmount: 0 }); }
+    catch (error) {
+      if (!(error instanceof EcfLineRepresentationError)) throw error;
+      return fiscalFailure(error.code, "La cantidad no admite una representación fiscal exacta para esta devolución.");
+    }
+    if (!represented.netAmount.eq(net)) return fiscalFailure("ECF_REFUND_TOTALS_MISMATCH", "La base acreditable no coincide con la devolución.");
+    lines.push({ lineNumber: request.lineNumber, name: original.name, goodServiceIndicator: original.goodServiceIndicator,
+      quantity: represented.quantity.toString(), unitPrice: represented.unitPrice.toFixed(4), discountAmount: "0.00",
+      taxCategory: original.taxCategory, taxRate: rateFor(original.taxCategory), taxAmount: amount.tax,
+      ...(original.unitOfMeasure ? { unitOfMeasure: original.unitOfMeasure } : {}) });
   }
 
   const totals = totalsForLines(lines);
@@ -177,6 +212,7 @@ export function originalNetTotal(original: EcfSaleSnapshot): string {
     discountAmount: line.discountAmount ?? 0,
     taxCategory: line.taxCategory,
     taxRate: rateFor(line.taxCategory),
+    ...(line.taxAmount !== undefined ? { taxAmount: line.taxAmount } : {}),
   }));
   return String(totalsForLines(asLines).total);
 }

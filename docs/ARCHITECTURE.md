@@ -1,5 +1,90 @@
 # FullPOS Cloud Architecture
 
+Checkout recovery continuity (local candidate, 2026-12-12): before deriving a new
+sale payload for a POS ticket, the repository checks only an owned, idle blocked
+journal with that ticket/device's current request identity. It reuses the recovery
+repository and typed closure validation, with five-second receive timeouts and
+automatic HTTP retries disabled for this foreground metadata check. It then
+revalidates the authenticated owner and rereads the durable attempt revision.
+A safe closure advances the identity; missing/invalid evidence cannot. Other
+tickets require no recovery HTTP call. Public publisher submit signatures remain
+compatible. This check does not resend the original financial operation or bypass
+cash/session, fiscal, permission or offline requirements.
+
+Automatic recovery follow-up (local candidate, 2026-12-12): authenticated
+POST `/recovery/reviews/reconcile` checks at most 25 unresolved persisted cases
+per page. ADMIN is scoped to its company; other users are restricted to their
+own source actor. Cursor ownership is checked before reading the page. Explicit
+UUID keyset comparison avoids skipping rows after the prior page becomes
+resolved. Existing exact identity/actor/amount/session checks, transaction and
+append-only events remain authoritative. Orphan sale cash movements count as
+contradictory evidence, including for manual NOT_PERFORMED decisions.
+
+The client publisher sweeps server cases even without source journals. It saves
+cursor and timing per authenticated company/user, polls subsequent pages after
+30 seconds and completed passes after 5 minutes, and persists server backoff.
+The endpoint enforces a 15-second owner cooldown. Confirmations notify shared
+review state; the recovery screen has one combined local/company batch action.
+No background path creates/retries sales or declares absent operations unpaid.
+Three-hour technical closure is implemented as a staged local candidate:
+`RESOLVED_UNREGISTERED` is distinct from a declaration of no external payment.
+The closure and POST /sales share a PostgreSQL transaction advisory lock by
+company/request identity under READ COMMITTED. The closure rereads the case,
+sale and related cash movement after acquiring that lock. A durable negative
+case blocks delayed original invoice requests before financial writes. Explicit
+administrative NOT_PERFORMED withdrawals use the same exclusion and guard.
+Existing registered-sale receipts retain their idempotent replay behavior.
+
+Automatic negative closure defaults OFF. It requires
+`RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED=true`, at least three hours since the
+server first stored the case, valid amount/identity, OPEN status and an
+AUTO_CLOSE_CAPABLE event from the source user. Updated source clients opt in
+through X-Recovery-Closure-Version:1 when submitting the unchanged snapshot.
+Old cases can gain capability without changing their hash or identity. A new
+administrator cannot implicitly opt old source clients in through a sweep.
+Contradictory/mismatched evidence and escalated cases stay protected.
+
+The client validates typed closure evidence, archives the full original journal,
+preserves its evidence against a late rejection and advances only the matching
+ticket/device attempt revision. A later user-authorized checkout receives a new
+request identity; the background process never retries the financial operation.
+Already synced offline receipts cannot be downgraded by a late negative result.
+Reviewed unregistered offline estimates are excluded from real sales totals.
+Sweep pages stop between records after an eight-second budget and resume from
+the last processed identity. See `docs/audits/RECOVERY_REQUEST_CLOSURE_PLAN_20261212.md`.
+
+Outbound fiscal representation (local candidate, 2026-12-12): provider mappers
+use at most four unit-price decimals and require the transmitted quantity/price
+to reproduce the frozen cent amount. DOSA emits gross item amounts and documented
+discount adjustments grouped by tax indicator. New checkout snapshot v1 retains
+commercial gross discounts in Sale; the fiscal adapter first validates those
+amounts and expresses tax-inclusive discounts net of ITBIS, without inflating
+the original fiscal price. Legacy NULL snapshots retain their representation.
+Declared total ITBIS stays frozen. New sale snapshots carry optional per-line
+taxAmount evidence derived only from persisted SaleItem amounts. When present,
+evidence must cover every line, sum exactly to the declared ITBIS and reconcile
+within one cent per rate; exempt/zero-rate lines cannot carry tax. Both provider
+mappers and the validator share this rule. Legacy snapshots without this evidence
+retain their prior global one-cent limit. Full credit notes preserve the original
+tax evidence. Partial financial returns use a shared cumulative monetary allocator,
+under the original-sale lock, reading prior quantities and amounts in the same
+transaction. Per-rate tax allocation preserves the original group total and a
+coherent remaining balance. Linked E34 notes read the immutable refund rows through
+an internal-only refund identity, scoped to company and original sale. Source item
+IDs map rows independently of tied timestamps; those IDs never enter provider JSON.
+Partial notes represent the exact credited net amount at contractual precision;
+they do not invent rounding discounts. Quantity-only zero-amount returns retain
+their ledger record without trying to prepare a forbidden zero-amount E34.
+Only typed fiscal validation errors inside the atomic sale preparation become
+HTTP400 rejections; unexpected and post-commit failures remain protected. The outbound
+barrier validates precision, item products, adjustment shape and per-rate totals.
+Local unrepresentable prices return HTTP400 after sale-transaction rollback,
+so clients predating the new code do not retain a false uncertain charge.
+Transport failures and post-commit fiscal uncertainty keep their protections.
+No existing fiscal document/request is rewritten and no migration is added by
+this delta. Evidence: docs/audits/FISCAL_OUTBOUND_FIX_20261212.md.
+Refund follow-up evidence: docs/audits/PARTIAL_REFUND_FIX_20261212.md.
+
 Updater recovery candidate (2026-12-04): /desktop-updates/check is an exact GET-only
 NGINX route to the existing public manifest handler through Docker service DNS.
 It strips request credentials/body and is not a general backend proxy. Desktop
@@ -21,6 +106,20 @@ These changes have no authority over sales, fiscal, auth or license data.
 Last audited: 2026-09-02.
 
 ## High-Level Architecture
+
+Checkout replay evidence (2026-12-12, local candidate, not deployed): new sales
+store `Sale.initialRequestSnapshot` as nullable JSONB, written atomically with
+the sale. Version 1 retains the original quotation reference, normalized initial
+payment, general-discount basis/effective value and original-price signatures.
+Confirmed tenant-scoped request lookup precedes mutable quotation lookup;
+credit collections never replace this initial evidence. Legacy NULL snapshots
+use existing sale fields and subtract the credit-payment ledger from cumulative
+payments. A deleted legacy quotation reference cannot be reconstructed; replay
+only returns the existing sale and grants no new write authority. Invalid,
+non-NULL snapshot versions fail closed with a typed conflict. The additive
+`20261212170000_sale_initial_request_snapshot` migration must precede deployment
+of this backend. It has only been applied to disposable local PostgreSQL; no
+historical backfill, shared migration or production rollout has been performed.
 
 FullPOS Cloud contains the operational apps and a public static website:
 
@@ -123,6 +222,53 @@ OfflineEmergencyPolicy constructor dependency permits sealed-policy tests withou
 changing the application's default policy or adding another credential store.
 
 ### Electronic sales, connection and refund recovery
+
+Opening and grouped recovery candidate (local, 2026-12-12): installed clients
+read `/cash/opening-attempts/:id?openingAmount=...` before treating an uncertain
+opening as a blocker. Evidence is scoped to the authenticated company AND opening
+user, including administrators. Only an exact original UUID/amount and consistent
+OPEN/CLOSED evidence archives the local journal, using compare-and-update rather
+than overwriting newer evidence. A closed original permits a new opening; an open
+original is recovered without another POST. NOT_FOUND alone never clears an
+uncertain action. An explicit opening may retry the SAME original UUID, amount
+and signed offline receipt; background reconciliation only reads. A different
+verified own current shift may be used while preserving the unresolved identity.
+Checks share one flight, rotate bounded candidates, respect server delays and
+retain the existing 24-hour/closure/offline authorization rules. No web financial
+journal, new permission, schema change or production backfill is introduced.
+
+Recovery review submissions also check exact registered operations (company,
+source actor, original operation/session and amount), rechecking inside the
+serializable status transition and appending AUTO_REGISTERED_VERIFIED. Existing
+resolved cases are idempotent. This changes recovery metadata, never sale,
+payment or cash records. The owner's registered sale IDs remain authoritative;
+amount-only or approximate history matching is forbidden. Local sale-attempt and
+company-review batches confirm existing records sequentially, with cancellation,
+owner checks and individual evidence. 429 stops the whole automatic pass and
+persists its delay through the existing engine; unavailable/auth-failed lookups
+stop instead of sending requests for every remaining action. Archived opening
+cases can refresh their already-published review without reviving the incident.
+
+Recovery concurrency follow-up (local, 2026-12-12): lookup observations append
+evidence but update the original pending row only if its owner, status, timestamp
+and payload still match. SQLite CAS preserves retry/error metadata; the browser
+preferences path compares and submits its update without an intervening await.
+A stale observation cannot recreate a deleted row or reactivate a resolved one.
+Opening flights and their pause/rotation state are keyed by company AND user,
+with ownership rechecked after awaiting a shared result. Foreground opening
+publication is deferred only for that owner's cash.open actions while their
+request is determining its outcome; genuine uncertainty remains publishable.
+
+Only a fresh initial online opening may recover a different already-open shift:
+its successful POST must identify the same authenticated user and a valid UUID,
+then an uncached opening lookup must confirm the requested original is absent
+and return one matching current shift with the same actual amount. The actual
+opening balance is cached, never replaced with the amount typed for a new shift.
+The unused fresh journal is archived with created=false evidence. Offline replay
+and historical recovery retain their original UUID/amount/receipt requirements.
+A failed follow-up GET preserves uncertainty rather than being classified as
+a definitive rejection of the earlier POST. No API contract or schema is changed
+by this follow-up; it requires the compatible opening-evidence GET above.
 
 E31/E32 checkout persists its fiscal intent in `Sale.fiscalVoucherType` and the
 E31 sequence expiry in `ncfExpirationDate` before preparation. Preparation checks

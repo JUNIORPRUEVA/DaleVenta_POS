@@ -279,7 +279,8 @@ CotizacionItem buildBillingItemFromProduct(ProductModel product) {
     costUnit: product.costo,
     taxTreatment: product.taxTreatment,
     taxRate: product.taxRate ?? 0,
-    taxPriceMode: product.taxPriceMode ?? 'NO_TAX',
+    taxRateInherited: product.taxRate == null,
+    taxPriceMode: product.taxPriceMode ?? '',
     unitCodeSnapshot: product.unitOfMeasure.code,
     unitNameSnapshot: product.unitOfMeasure.name,
     unitSymbolSnapshot: product.unitOfMeasure.symbol,
@@ -301,7 +302,8 @@ CotizacionItem syncBillingItemFiscalFromProduct(
   return item.copyWith(
     taxTreatment: product.taxTreatment,
     taxRate: product.taxRate ?? 0,
-    taxPriceMode: product.taxPriceMode ?? 'NO_TAX',
+    taxRateInherited: product.taxRate == null,
+    taxPriceMode: product.taxPriceMode ?? '',
   );
 }
 
@@ -605,6 +607,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   int? _desktopSelectedCartIndex;
   bool _openingBarcodeScanner = false;
   bool _finalizingCheckout = false;
+  String? _checkoutFinancialSnapshot;
   bool _shortcutCheckoutOpening = false;
   double _mobileCartExtent = 0;
   bool _mobileCartExtentInitialized = false;
@@ -991,6 +994,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       final price = num.tryParse('${value['priceSoldUnit']}')?.toDouble();
       if (qty == null || !qty.isFinite || qty <= 0 || price == null || !price.isFinite || price < 0) continue;
       restored.add(CotizacionItem(
+        manualUnitPriceOverride: value['manualUnitPriceOverride'] == true,
         manualItemType: value['manualItemType'] as String?,
         productId: '${value['productId'] ?? ''}',
         nombre: '${value['productName'] ?? value['name'] ?? 'Artículo recuperado'}',
@@ -2525,21 +2529,21 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
   ProductTaxUiConfig? get _currentTaxConfig => _taxConfigCache;
 
-  _QuoteTaxSummary get _quoteTaxSummary {
+  ProductCartTaxSummary get _currentCartTaxSummary {
     final config = _currentTaxConfig;
     final settings = config?.settings;
     final taxEnabled = settings?.taxEnabled == true;
     final defaultRate = config?.defaultRate ?? settings?.defaultTaxRate ?? 0.18;
     final pricesIncludeTax = settings?.pricesIncludeTax ?? true;
 
-    final summary = ProductTaxPreviewCalculator.calculateCart(
+    return ProductTaxPreviewCalculator.calculateCart(
       lines: [
         for (final item in _items)
           ProductCartTaxLineInput(
             price: item.unitPrice,
             quantity: item.qty,
             taxTreatment: item.taxTreatment,
-            taxRate: item.taxRate > 0 ? item.taxRate : null,
+            taxRate: item.effectiveTaxRate,
             taxPriceMode: item.taxPriceMode,
           ),
       ],
@@ -2548,13 +2552,28 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       companyDefaultTaxRate: defaultRate,
       globalDiscountAmount: _effectiveGeneralDiscountAmount,
     );
+  }
+
+  List<CotizacionItem> get _editableCartPresentationItems {
+    final summary = _currentCartTaxSummary;
+    return [
+      for (var index = 0; index < _items.length; index++)
+        _items[index].copyWith(
+          lineTotalSnapshot: summary.lines[index].preview.finalAmount,
+        ),
+    ];
+  }
+
+  _QuoteTaxSummary get _quoteTaxSummary {
+    final summary = _currentCartTaxSummary;
+    final config = _currentTaxConfig;
     return _QuoteTaxSummary(
-      taxEnabled: taxEnabled,
+      taxEnabled: summary.taxEnabled,
       taxableBase: summary.taxableBase,
       taxAmount: summary.taxAmount,
       exemptAmount: summary.exemptAmount,
       total: summary.total,
-      defaultRate: defaultRate,
+      defaultRate: config?.defaultRate ?? config?.settings.defaultTaxRate ?? 0.18,
     );
   }
 
@@ -2673,12 +2692,15 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
   double get _subtotalBeforeDiscount => _items.fold(
     0,
-    (sum, item) => sum + (item.effectiveOriginalUnitPrice * item.qty),
+    (sum, item) => sum + ProductTaxPreviewCalculator.lineAmount(item.effectiveOriginalUnitPrice, item.qty),
   );
   double get _lineDiscountAmount =>
       _items.fold(0, (sum, item) => sum + item.discountAmount);
   double get _subtotalAfterLineDiscount =>
-      _roundCurrency(_items.fold(0, (sum, item) => sum + item.total));
+      ProductTaxPreviewCalculator.calculateCart(
+        lines: [for (final item in _items) ProductCartTaxLineInput(price: item.unitPrice, quantity: item.qty)],
+        companyTaxEnabled: false, companyPricesIncludeTax: false, companyDefaultTaxRate: 0,
+      ).total;
   double get _grossTotalBeforeGeneralDiscount =>
       _roundCurrency(_subtotalAfterLineDiscount + _quoteTaxSummary.taxAmount);
   double get _effectiveGeneralDiscountAmount {
@@ -2710,7 +2732,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   double _roundCurrency(double value) => double.parse(value.toStringAsFixed(2));
 
   double _roundUnitPrice(double value) =>
-      double.parse(value.toStringAsFixed(6));
+      ProductTaxPreviewCalculator.roundUnitPrice(value);
 
   bool get _measurementUnitsEnabled =>
       ref.read(companySettingsProvider).valueOrNull?.measurementUnitsEnabled ==
@@ -2776,6 +2798,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       isExternal: item.isExternal,
       qty: item.qty,
       priceSoldUnit: _roundUnitPrice(item.unitPrice),
+      manualUnitPriceOverride: item.manualUnitPriceOverride,
       originalUnitPrice: item.originalUnitPrice,
       costUnitSnapshot: item.tracedCostUnit ?? 0,
       unitCodeSnapshot: item.unitSnapshot.code,
@@ -2783,7 +2806,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       unitSymbolSnapshot: item.unitSnapshot.symbol,
       unitPrecisionSnapshot: item.unitSnapshot.precision,
       taxTreatment: item.taxTreatment,
-      taxRate: item.taxRate > 0 ? item.taxRate : null,
+      taxRate: item.effectiveTaxRate,
       taxPriceMode: item.taxPriceMode,
     );
   }
@@ -2995,11 +3018,15 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     );
   }
 
-  Future<bool> _ensureDiscountPermission() async {
+  Future<bool> _ensureDiscountPermission({bool retainForDocument = false}) async {
     final user = ref.read(authStateProvider).user;
     if (user == null) return false;
     if (user.appRole == AppRole.admin ||
         hasUserPermission(user, AppPermission.applyDiscounts)) {
+      return true;
+    }
+    final authorization = ref.read(adminAuthorizationProvider.notifier);
+    if (retainForDocument && authorization.hasActionAuthorizationFor('applyDiscounts')) {
       return true;
     }
     final allowed = await ensureAdminAuthorization(
@@ -3009,13 +3036,22 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       forceAdminAuthorization: true,
       reason: 'Aplicar descuento a la venta',
     );
-    if (allowed && mounted) {
+    if (allowed && mounted && !retainForDocument) {
       ref
           .read(adminAuthorizationProvider.notifier)
-          .consumeActionAuthorization();
+          .consumeActionAuthorization(permissionName: 'applyDiscounts');
     }
     return allowed;
   }
+
+  bool get _hasPersistentDiscountPermission {
+    final user = ref.read(authStateProvider).user;
+    return user != null && (user.appRole == AppRole.admin ||
+        hasUserPermission(user, AppPermission.applyDiscounts));
+  }
+
+  bool get _needsDocumentDiscountAuthorization =>
+      _items.any((item) => item.manualUnitPriceOverride);
 
   void _commitEditorChange(VoidCallback changes) {
     setState(() {
@@ -4161,6 +4197,11 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     }
     final allowed = await _ensureQuotePermission('Guardar cotización');
     if (!allowed || !mounted) return;
+    if (_needsDocumentDiscountAuthorization &&
+        !await _ensureDiscountPermission(retainForDocument: true)) {
+      return;
+    }
+    if (!mounted) return;
 
     final repository = ref.read(cotizacionesRepositoryProvider);
     if (_showWholesalePricingPending()) return;
@@ -4190,7 +4231,17 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         return;
       }
 
-      final wasQueued = editingId.isNotEmpty && _isUuid(editingId)
+      final pinOnly = _needsDocumentDiscountAuthorization && !_hasPersistentDiscountPermission;
+      final wasQueued = pinOnly
+          ? await _runQuoteApiAction('Guardar cotización', () async {
+              if (editingId.isNotEmpty && _isUuid(editingId)) {
+                await repository.update(editingId, draft);
+              } else {
+                await repository.create(draft.copyWith(id: ''));
+              }
+              return false;
+            })
+          : editingId.isNotEmpty && _isUuid(editingId)
           ? await _runQuoteApiAction(
               'Guardar cotización',
               () => repository.updateOrQueue(editingId, draft),
@@ -4436,7 +4487,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                             price: item.unitPrice,
                             quantity: item.qty,
                             taxTreatment: item.taxTreatment,
-                            taxRate: item.taxRate > 0 ? item.taxRate : null,
+                            taxRate: item.effectiveTaxRate,
                             taxPriceMode: item.taxPriceMode,
                           ),
                       ],
@@ -5116,16 +5167,17 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         ? _items[editIndex]
         : null;
 
+    final commercialPrice = _roundUnitPrice(unitPrice);
     _commitEditorChange(() {
       final next = CotizacionItem(
         manualItemType: manualItemType ?? editingItem?.manualItemType,
         productId: '',
         nombre: name,
         imageUrl: null,
-        originalUnitPrice: editingItem?.originalUnitPrice ?? unitPrice,
-        unitPrice: unitPrice,
+        originalUnitPrice: math.max(editingItem?.effectiveOriginalUnitPrice ?? commercialPrice, commercialPrice),
+        unitPrice: commercialPrice,
         qty: qty,
-        externalCostUnit: externalCost,
+        externalCostUnit: externalCost == null ? null : _roundUnitPrice(externalCost),
         unitCodeSnapshot: unit.code,
         unitNameSnapshot: unit.name,
         unitSymbolSnapshot: unit.symbol,
@@ -5151,15 +5203,22 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     unawaited(_repriceCartForWholesale());
   }
 
-  void _setUnitPrice(int index, double price) {
+  Future<void> _setUnitPrice(int index, double price) async {
     if (price < 0) return;
+    final manualOverride = _wholesalePriceListsEnabled && !_items[index].isExternal;
+    if (manualOverride && !await _ensureDiscountPermission(retainForDocument: true)) return;
+    if (!mounted || index >= _items.length) return;
+    final roundedPrice = _roundUnitPrice(price);
+    ++_wholesalePricingRequest;
     _commitEditorChange(() {
       final current = _items[index];
       _items[index] = current.copyWith(
-        originalUnitPrice: _nextOriginalUnitPrice(current, price),
-        unitPrice: price,
+        originalUnitPrice: _nextOriginalUnitPrice(current, roundedPrice),
+        unitPrice: roundedPrice,
+        manualUnitPriceOverride: manualOverride || current.manualUnitPriceOverride,
       );
     });
+    await _repriceCartForWholesale();
   }
 
   bool get _wholesalePriceListsEnabled =>
@@ -5235,18 +5294,21 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         );
     if (requestId != _wholesalePricingRequest) return item;
     if (resolved.applied) {
+      final price = item.manualUnitPriceOverride ? item.unitPrice : resolved.unitPrice;
       return item.copyWith(
-        unitPrice: resolved.unitPrice,
-        originalUnitPrice: resolved.originalUnitPrice,
-        lineTotalSnapshot: resolved.unitPrice * item.qty,
+        unitPrice: price,
+        originalUnitPrice: math.max(resolved.originalUnitPrice, price),
+        lineTotalSnapshot: ProductTaxPreviewCalculator.lineAmount(price, item.qty),
       );
     }
     final official = _findOfficialProduct(productId);
     if (official == null) return item;
+    final price = item.manualUnitPriceOverride ? item.unitPrice : official.precio;
     return syncBillingItemFiscalFromProduct(
       item.copyWith(
-        unitPrice: official.precio,
-        lineTotalSnapshot: official.precio * item.qty,
+        unitPrice: price,
+        originalUnitPrice: math.max(official.precio, price),
+        lineTotalSnapshot: ProductTaxPreviewCalculator.lineAmount(price, item.qty),
       ),
       official,
     );
@@ -5336,7 +5398,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
   double? _nextOriginalUnitPrice(CotizacionItem item, double nextUnitPrice) {
     final currentBase = item.originalUnitPrice;
-    if (currentBase != null) return currentBase;
+    if (currentBase != null) return math.max(currentBase, nextUnitPrice);
     if (nextUnitPrice < item.unitPrice) return item.unitPrice;
     return null;
   }
@@ -5355,31 +5417,30 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       ),
     );
     if (result == null || !mounted) return;
-    if (result.discountValue > 0) {
-      final allowed = await _ensureDiscountPermission();
+    final manualOverride = _wholesalePriceListsEnabled && !item.isExternal;
+    if (result.discountEdited) {
+      final allowed = await _ensureDiscountPermission(retainForDocument: manualOverride);
       if (!allowed || !mounted) return;
     }
-    var quantityChanged = false;
+    ++_wholesalePricingRequest;
     _commitEditorChange(() {
       if (index < 0 || index >= _items.length) return;
       final current = _items[index];
-      quantityChanged = current.qty != result.qty;
       final base = current.effectiveOriginalUnitPrice;
-      final discountAmount = result.discountMode == _LineDiscountMode.percent
-          ? base * (result.discountValue / 100)
-          : result.discountValue;
-      final nextPrice = (base - discountAmount)
-          .clamp(0.0, double.infinity)
-          .toDouble();
+      final nextPrice = ProductTaxPreviewCalculator.discountedUnitPrice(
+        originalPrice: base, discountValue: result.discountValue,
+        percentage: result.discountMode == _LineDiscountMode.percent,
+      );
       _items[index] = current.copyWith(
         qty: result.qty,
         originalUnitPrice: current.originalUnitPrice ?? base,
-        unitPrice: nextPrice,
+        unitPrice: result.discountEdited ? nextPrice : current.unitPrice,
+        manualUnitPriceOverride: result.discountEdited
+            ? manualOverride && result.discountValue > 0
+            : current.manualUnitPriceOverride,
       );
     });
-    if (quantityChanged) {
-      await _repriceCartForWholesale();
-    }
+    await _repriceCartForWholesale();
   }
 
   Future<void> _pickCategory() async {
@@ -7802,6 +7863,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   /// El vencimiento E31 viene de la autorización de la empresa. Normal no pide
   /// datos fiscales ni genera una operación e-CF.
   Future<bool> _confirmEcfModeForSale(EcfPosFiscalMode mode) async {
+    if (!_validateElectronicQuantities(mode)) return false;
     if (mode != EcfPosFiscalMode.normal) {
       // Solo las partidas manuales sin clasificar. Las demás no se vuelven a
       // preguntar ni se modifican.
@@ -7978,6 +8040,38 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     }
   }
 
+  String _billingFinancialFingerprint() => jsonEncode({
+    'company': _activeCompanyId(), 'ticket': _activeDesktopTicketId,
+    'customer': _selectedClientId, 'quote': _editingId,
+    'priceList': _effectiveManualPriceListId, 'manualList': _hasManualPriceListOverride,
+    'ecfActive': _ecfActive, 'buyerTaxId': _ecfBuyerTaxId, 'buyerName': _ecfBuyerName,
+    'discount': _effectiveGeneralDiscountAmount,
+    'taxEnabled': _quoteTaxSummary.taxEnabled,
+    'base': _quoteTaxSummary.taxableBase, 'tax': _quoteTaxSummary.taxAmount,
+    'exempt': _quoteTaxSummary.exemptAmount, 'total': _total,
+    'items': _items.map((item) => item.toCreateDto()).toList(growable: false),
+  });
+
+  void _requireCurrentCheckoutAmounts() {
+    final captured = _checkoutFinancialSnapshot;
+    if (captured != null && captured != _billingFinancialFingerprint()) {
+      throw ApiException('Los importes o la configuración del ticket cambiaron mientras revisabas el pago. Vuelve a abrir Cobrar y confirma el nuevo total; no se ha registrado la venta.');
+    }
+  }
+
+  bool _validateElectronicQuantities(EcfPosFiscalMode? mode) {
+    if (mode == null || mode == EcfPosFiscalMode.normal) return true;
+    for (final item in _items) {
+      if (ecfQuantitySupported(item.qty)) continue;
+      _showSalesNotice(title: 'Revisa la cantidad',
+        message: '${item.nombre}: el comprobante electrónico admite cantidades con hasta dos decimales. '
+            'Ajusta la cantidad antes de cobrar; no se ha registrado la venta.',
+        icon: Icons.info_outline_rounded, accent: AppColors.warning);
+      return false;
+    }
+    return true;
+  }
+
   Future<void> _openCheckoutDialog() async {
     if (_finalizingCheckout) return;
     setState(() => _finalizingCheckout = true);
@@ -7992,6 +8086,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
           icon: Icons.info_outline_rounded, accent: AppColors.warning);
       }
     } finally {
+      _checkoutFinancialSnapshot = null;
       if (mounted) {
         setState(() => _finalizingCheckout = false);
         unawaited(_refreshOpenTicketsFromServer());
@@ -8001,6 +8096,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
 
   Future<void> _runCheckoutDialog() async {
     if (!_validateCheckoutReady()) return;
+    if (!_validateElectronicQuantities(_ecfActive ? _ecfModeForCheckout() : null)) return;
     if (!await _ensureEcfReadyBeforeCheckout()) return;
 
     final cashState = await _cashStateWithAuthorizationFallback();
@@ -8021,11 +8117,13 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     if (!_validateCheckoutReady()) return;
     final checkoutTicketId = _activeDesktopTicketId;
     final checkoutCompanyId = _activeCompanyId();
+    _checkoutFinancialSnapshot = _billingFinancialFingerprint();
+    final checkoutTotal = _total;
     final result = await showDialog<_CheckoutResult>(
       context: context,
       barrierDismissible: false,
       builder: (context) => _CheckoutPaymentDialog(
-        total: _total,
+        total: checkoutTotal,
         money: _money,
         mobileClientLabel: usesNativePhoneLayout(this.context) ? _phoneClientLabel : null,
         mobilePriceLabel: usesNativePhoneLayout(this.context) ? _phonePriceLabel : null,
@@ -8043,6 +8141,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     );
     if (result == null) return;
     if (!mounted) return;
+    _requireCurrentCheckoutAmounts();
     if (_activeDesktopTicketId != checkoutTicketId || _activeCompanyId() != checkoutCompanyId) {
       _showSalesNotice(title: 'Revisa el ticket',
         message: 'El ticket o la sesión cambió. Revisa la venta antes de cobrar.',
@@ -8081,10 +8180,15 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
   }
 
   Future<void> _finalizeCotizacion({_CheckoutResult? checkout}) async {
+    _requireCurrentCheckoutAmounts();
     final checkoutTicketId = _activeDesktopTicketId ?? '';
     final checkoutCompanyId = _activeCompanyId();
     final trace = PerfTrace.begin('sale');
     final fiscalMode = _ecfActive ? (checkout?.ecfMode ?? _ecfModeForCheckout()) : null;
+    if (!_validateElectronicQuantities(fiscalMode)) {
+      trace?.finish(outcome: 'validation_failed');
+      return;
+    }
     final sequenceDueDate = _ecfSequenceDueDate;
     if (!_validateCheckoutReady()) {
       trace?.finish(outcome: 'validation_failed');
@@ -8334,7 +8438,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     required _CheckoutResult? checkout,
     required String saleNote,
     required List<SaleDraftItem> saleItems,
-  }) {
+  }) async {
     if (checkoutTicketId.isEmpty || checkoutCompanyId.isEmpty ||
         _activeDesktopTicketId != checkoutTicketId || _activeCompanyId() != checkoutCompanyId) {
       throw ApiException('El ticket o la sesión cambió. Revisa la venta antes de cobrar.');
@@ -8346,6 +8450,16 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
     // venta se guarda como Normal y NO se reserva ni consume NCF en el backend.
     final mode = _ecfActive ? (checkout?.ecfMode ?? _ecfModeForCheckout()) : null;
     final voucherType = mode?.code ?? '';
+    final currentFinancialSnapshot = _billingFinancialFingerprint();
+    if (_needsDocumentDiscountAuthorization &&
+        !await _ensureDiscountPermission(retainForDocument: true)) {
+      return null;
+    }
+    if (!mounted) return null;
+    _requireCurrentCheckoutAmounts();
+    if (currentFinancialSnapshot != _billingFinancialFingerprint()) {
+      throw ApiException('El ticket cambió durante la autorización. Revisa el total y vuelve a abrir Cobrar.');
+    }
     final tax = _quoteTaxSummary;
     return ref
         .read(ventasRepositoryProvider)
@@ -8665,7 +8779,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
       companyPricesIncludeTax: pricesIncludeTax,
       companyDefaultTaxRate: defaultRate,
       taxTreatment: item.taxTreatment,
-      taxRate: item.taxRate > 0 ? item.taxRate : null,
+      taxRate: item.effectiveTaxRate,
       taxPriceMode: item.taxPriceMode,
     ).exempt;
   }
@@ -8831,9 +8945,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                                     price: item.unitPrice,
                                     quantity: item.qty,
                                     taxTreatment: item.taxTreatment,
-                                    taxRate: item.taxRate > 0
-                                        ? item.taxRate
-                                        : null,
+                                    taxRate: item.effectiveTaxRate,
                                     taxPriceMode: item.taxPriceMode,
                                   ),
                               ],
@@ -9483,13 +9595,14 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
         );
       }
 
+      final presentationItems = _editableCartPresentationItems;
       return ListView.separated(
         padding: EdgeInsets.fromLTRB(phone ? 8 : 14, 0, phone ? 8 : 14, 2),
         itemCount: _items.length,
         separatorBuilder: (context, index) =>
             Divider(height: phone ? 4 : 6, thickness: 1, color: const Color(0xFFE8EEF5)),
         itemBuilder: (context, index) => _buildTicketLine(
-          item: _items[index],
+          item: presentationItems[index],
           index: index,
           isAdmin: isAdmin,
           onAfterCommit: () {
@@ -10108,7 +10221,7 @@ class _CotizacionesScreenState extends ConsumerState<CotizacionesScreen>
                           child: KeyedSubtree(
                             key: _desktopCartAnimationTargetKey,
                             child: DesktopSalesDetailPanel(
-                              items: _items,
+                              items: _editableCartPresentationItems,
                               selectedCartIndex: _desktopSelectedCartIndex,
                               selectedClientName: _selectedClientName,
                               selectedClientPhone: _selectedClientPhone,
@@ -19478,11 +19591,13 @@ class _LineEditResult {
     required this.qty,
     required this.discountMode,
     required this.discountValue,
+    this.discountEdited = false,
   });
 
   final double qty;
   final _LineDiscountMode discountMode;
   final double discountValue;
+  final bool discountEdited;
 }
 
 class _LineEditDialog extends StatefulWidget {
@@ -19506,6 +19621,7 @@ class _LineEditDialogState extends State<_LineEditDialog> {
   late final TextEditingController _qtyCtrl;
   late final TextEditingController _discountCtrl;
   _LineDiscountMode _mode = _LineDiscountMode.amount;
+  bool _discountEdited = false;
   String? _error;
 
   @override
@@ -19564,7 +19680,7 @@ class _LineEditDialogState extends State<_LineEditDialog> {
       return;
     }
     Navigator.of(context).pop(
-      _LineEditResult(qty: qty, discountMode: _mode, discountValue: discount),
+      _LineEditResult(qty: qty, discountMode: _mode, discountValue: discount, discountEdited: _discountEdited),
     );
   }
 
@@ -19686,6 +19802,7 @@ class _LineEditDialogState extends State<_LineEditDialog> {
                         onSelectionChanged: (value) {
                           setState(() {
                             _mode = value.first;
+                            _discountEdited = true;
                             _error = null;
                           });
                         },
@@ -19700,6 +19817,7 @@ class _LineEditDialogState extends State<_LineEditDialog> {
                       Expanded(
                         child: TextField(
                           controller: _discountCtrl,
+                          onChanged: (_) => _discountEdited = true,
                           keyboardType: const TextInputType.numberWithOptions(
                             decimal: true,
                           ),

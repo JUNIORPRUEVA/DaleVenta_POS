@@ -1,6 +1,10 @@
 import '../../features/ecf/ecf_models.dart';
 import 'fiscal_voucher_options.dart' show normalizeTaxId;
 
+/// Fiscal quantity precision; normal sales keep their unit-specific precision.
+bool ecfQuantitySupported(double quantity) => quantity.isFinite &&
+    quantity > 0 && quantity == double.parse(quantity.toStringAsFixed(2));
+
 /// Modo fiscal con el que se cierra una venta en el POS.
 ///
 /// El motor NCF tradicional se retiró: no hay selector de talonarios B01/B02 en

@@ -40,6 +40,7 @@ class TicketItemData {
     required this.unitPrice,
     required this.total,
     this.code,
+    this.unitLabel,
     this.discount = 0,
     this.taxableBase = 0,
     this.taxAmount = 0,
@@ -52,6 +53,9 @@ class TicketItemData {
   final double unitPrice;
   final double total;
   final String? code;
+
+  /// Compact fiscal unit, separate from the product description.
+  final String? unitLabel;
   final double discount;
   final double taxableBase;
   final double taxAmount;
@@ -187,8 +191,10 @@ class TicketData {
       items: document.lines
           .map(
             (line) => TicketItemData(
-              name:
-                  '${line.taxExempt ? 'E ' : ''}${line.name}${line.unitOfMeasure == null ? '' : ' (UM ${line.unitOfMeasure})'}',
+              name: '${line.taxExempt ? 'E ' : ''}${line.name}',
+              unitLabel: line.unitOfMeasure?.trim().toUpperCase() == 'UNIT'
+                  ? 'u'
+                  : line.unitOfMeasure,
               qty: line.quantity,
               unitPrice: line.unitPrice,
               total: line.total,
@@ -238,7 +244,8 @@ class TicketData {
               code: item.productId,
               name: ecf == null
                   ? item.productNameSnapshot
-                  : '${item.taxExempt ? 'E ' : ''}${item.productNameSnapshot} (${item.unitNameSnapshot})',
+                  : '${item.taxExempt ? 'E ' : ''}${item.productNameSnapshot}',
+              unitLabel: ecf == null ? null : item.unitSymbolSnapshot,
               qty: item.qty,
               unitPrice: item.priceSoldUnit,
               total: item.subtotalSold,
@@ -263,7 +270,9 @@ class TicketData {
       generalDiscount: generalDiscount,
       taxIncluded: sale.fiscalPriceMode == 'TAX_INCLUDED',
       ncf: ecf?.encf ?? sale.ncf,
-      fiscalVoucherType: sale.isExplicitNormal ? null : ecf?.documentType ?? sale.fiscalVoucherType,
+      fiscalVoucherType: sale.isExplicitNormal
+          ? null
+          : ecf?.documentType ?? sale.fiscalVoucherType,
       ncfExpirationDate: ecf != null
           ? DateTime.tryParse(ecf.expiresAt ?? '')
           : sale.ncfExpirationDate,

@@ -275,6 +275,27 @@ uat("EcfSaleFiscalAdapter (venta → snapshot fiscal) on PostgreSQL", () => {
     expect(result.value.snapshot.totals.discountAmount).toBe("9.00");
   });
 
+  it.each([true, false])("projects combined commercial/general discounts without changing stored lines (included=%s)", async included => {
+    const { companyId, user } = await tenant();
+    const { sale } = await createSale({ companyId,
+      lines: [{ name: "Synthetic combined discounts", qty: "1", unitPrice: "118.00",
+        discount: "10.00", taxableBase: included ? "84.75" : "100.00",
+        taxAmount: included ? "15.25" : "18.00", taxRate: "0.1800" }],
+      totals: { discountAmount: "18.00" },
+      sale: { fiscalCustomerTaxId: "130000000", fiscalCustomerName: "Synthetic buyer" },
+    });
+    await prisma.saleItem.updateMany({ where: { saleId: sale.id, sale: { companyId } },
+      data: { taxIncluded: included } });
+    const result = await adapter.build(user, { saleId: sale.id, documentType: "E31" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw Error(result.code);
+    expect(result.value.snapshot.lines[0].discountAmount).toBe("18");
+    expect(result.value.snapshot.totals.discountAmount).toBe("18.00");
+    const stored = await prisma.saleItem.findFirstOrThrow({ where: { saleId: sale.id, sale: { companyId } } });
+    expect(stored.lineDiscountAmount.toString()).toBe("10");
+    expect(stored.grossAmount.toString()).toBe("118");
+  });
+
   it("classifies a service line from Product.itemType", async () => {
     const { companyId, user } = await tenant();
     const service: LineSpec = {
@@ -525,7 +546,7 @@ uat("EcfSaleFiscalAdapter (venta → snapshot fiscal) on PostgreSQL", () => {
       companyId,
       lines: [
         { name: "Céntimo", qty: "1", unitPrice: "0.01", taxableBase: "0.01", taxAmount: "0.00", taxRate: "0.0000" },
-        { name: "Fracción", qty: "0.333", unitPrice: "3.00", taxableBase: "1.00", taxAmount: "0.18", taxRate: "0.1800" },
+        { name: "Fracción", qty: "0.33", unitPrice: "3.03", taxableBase: "1.00", taxAmount: "0.18", taxRate: "0.1800" },
       ],
       sale: { fiscalCustomerTaxId: "130000000", fiscalCustomerName: "Cliente SA" },
     });
@@ -535,6 +556,17 @@ uat("EcfSaleFiscalAdapter (venta → snapshot fiscal) on PostgreSQL", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.snapshot.totals.total).toBe("1.19");
+  });
+
+  it("preserves a legacy three-decimal sale and rejects only its new fiscal preparation", async () => {
+    const { companyId, user } = await tenant();
+    const { sale } = await createSale({ companyId,
+      lines: [{ name: "Legacy fraction", qty: "0.333", unitPrice: "3.00", taxableBase: "1.00", taxAmount: "0.18", taxRate: "0.1800" }],
+      sale: { fiscalCustomerTaxId: "130000000", fiscalCustomerName: "Cliente SA" } });
+    const before = await prisma.sale.findFirstOrThrow({ where: { id: sale.id, companyId }, include: { items: true } });
+    expect(await adapter.build(user, { saleId: sale.id, documentType: "E31" }))
+      .toMatchObject({ ok: false, code: "ECF_QUANTITY_PRECISION_UNSUPPORTED" });
+    expect(await prisma.sale.findFirstOrThrow({ where: { id: sale.id, companyId }, include: { items: true } })).toEqual(before);
   });
 
   it("produces the same evidence fingerprint for the same persisted sale", async () => {

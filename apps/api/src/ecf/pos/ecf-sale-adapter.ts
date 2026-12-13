@@ -1,11 +1,14 @@
 import type { EcfFiscalDocument } from "../fiscal-core/ecf-fiscal-document";
 
 export type EcfSaleSnapshotLine = {
+  /** Internal identity for mapping refund rows; not serialized to providers. */
+  sourceSaleItemId?: string;
   name: string;
   quantity: string | number;
   unitPrice: string | number;
   discountAmount?: string | number;
   taxCategory: "ITBIS_18" | "ITBIS_16" | "ITBIS_0" | "EXEMPT";
+  taxAmount?: string | number;
   goodServiceIndicator: "GOOD" | "SERVICE";
   /**
    * Código de unidad de medida **histórico** de la partida (`SaleItem.unitCodeSnapshot`).
@@ -48,6 +51,7 @@ export function mapSaleSnapshotToEcfDocument(
       taxCategory: line.taxCategory,
       unitOfMeasure: line.unitOfMeasure,
       taxRate: line.taxCategory === "ITBIS_18" ? 0.18 : line.taxCategory === "ITBIS_16" ? 0.16 : 0,
+      ...(line.taxAmount !== undefined ? { taxAmount: line.taxAmount } : {}),
     })),
   };
 }

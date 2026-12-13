@@ -14,12 +14,14 @@ import {
   buildCreditLines,
   type EcfCreditLineRequest,
   type EcfRefundKind,
+  type EcfRefundLineAmounts,
 } from "./ecf-credit-note.policy";
 import { EcfE34CreditService } from "./ecf-e34-credit.service";
 import { e34Conflict, readFiscalSnapshot } from "./ecf-e34-integrity.policy";
 import { EcfDocumentIdempotencyService } from "./ecf-document-idempotency.service";
 import { EcfEmissionService } from "./ecf-emission.service";
 import { EcfSequenceService } from "./ecf-sequence.service";
+import { ecfRefundRequestId } from "./ecf-refund-identity";
 import { dec } from "../fiscal-core/ecf-money";
 import { LicenseEntitlementsService } from "../../license/plans/license-entitlements.service";
 
@@ -337,6 +339,7 @@ export class EcfPreparationService {
   async prepareCreditNote(
     user: TenantUser,
     input: EcfCreditNoteInput,
+    refundSaleId?: string,
   ): Promise<EcfFiscalResult<EcfCreditNoteResult>> {
     const companyId = requireTenant(user);
 
@@ -401,10 +404,27 @@ export class EcfPreparationService {
     });
     if (!snapshot.ok) return snapshot;
 
+    let refundAmounts: EcfRefundLineAmounts[] | undefined;
+    if (refundSaleId) {
+      const refund = await this.prisma.sale.findFirst({ where: { id: refundSaleId, companyId,
+        refundedSaleId: original.sourceId, kind: "refund", isDeleted: false }, include: { items: true } });
+      if (!refund || refund.totalSold.gt(0) || input.clientRequestId !== ecfRefundRequestId(refundSaleId) ||
+        refund.items.some(item => [item.subtotalSold, item.taxAmount, item.taxableBase, item.exemptAmount].some(value => value.gt(0)))) {
+        return fiscalFailure("ECF_REFUND_NOT_FOUND", "No se encontró una devolución válida para este comprobante.");
+      }
+      refundAmounts = refund.items.map(item => ({ lineNumber: snapshot.value.snapshot.lines.findIndex(row => row.sourceSaleItemId === item.refundedSaleItemId) + 1,
+        quantity: item.qty.abs().toString(), total: item.subtotalSold.abs().toFixed(2), tax: item.taxAmount.abs().toFixed(2),
+        base: item.taxableBase.abs().toFixed(2), exempt: item.exemptAmount.abs().toFixed(2) }));
+      if (refundAmounts.some(row => row.lineNumber < 1) ||
+        !refundAmounts.reduce((sum, row) => sum.plus(row.total), new Prisma.Decimal(0)).eq(refund.totalSold.abs())) {
+        return fiscalFailure("ECF_REFUND_TOTALS_MISMATCH", "La devolución registrada necesita revisión de sus importes.");
+      }
+    }
     const credit = buildCreditLines({
       originalLines: snapshot.value.snapshot.lines,
       refundKind: input.refundKind,
-      requested: input.lines,
+      requested: refundAmounts ? refundAmounts.map(row => ({ lineNumber: row.lineNumber, quantity: row.quantity })) : input.lines,
+      refundAmounts,
     });
     if (!credit.ok) return credit;
 

@@ -257,6 +257,40 @@ describe("barrera DOSA — identidad y tipo de documento", () => {
 });
 
 describe("barrera DOSA — totales", () => {
+  it("accepts four-decimal prices only when the declared line amount is reproduced", () => {
+    const body = clone(bodyOf(validE31WithItbis));
+    body.detallesItems[0].cantidadItem = "3";
+    body.detallesItems[0].precioUnitarioItem = "33.3333";
+    expect(assessDosaDocumentBarrier(body, ctx).allowed).toBe(true);
+    body.detallesItems[0].precioUnitarioItem = "33.33333";
+    expect(assessDosaDocumentBarrier(body, ctx).allowed).toBe(false);
+    body.detallesItems[0].precioUnitarioItem = "33.3300";
+    expect(assessDosaDocumentBarrier(body, ctx).blockingReasons).toContain(
+      `${DOSA_BARRIER_BLOCKED.itemInvalid}:#1:IMPORTE_NO_COINCIDE`);
+  });
+
+  it("rejects malformed, duplicated, excessive or wrong-rate discounts", () => {
+    for (const override of [
+      { montoDescuentooRecargo: "-1.00" }, { montoDescuentooRecargo: "1000.00" },
+      { indicadorFacturacionDescuentooRecargo: 4 }, { tipoAjuste: "R" }, { undocumented: true },
+    ]) {
+      const body = clone(bodyOf(validE31WithDiscount));
+      Object.assign(body.descuentosORecargos!.descuentoORecargo[0], override);
+      expect(assessDosaDocumentBarrier(body, ctx).allowed).toBe(false);
+    }
+    const body = clone(bodyOf(validE31WithDiscount));
+    body.descuentosORecargos!.descuentoORecargo.push({ ...body.descuentosORecargos!.descuentoORecargo[0] });
+    expect(assessDosaDocumentBarrier(body, ctx).allowed).toBe(false);
+  });
+
+  it("rejects a discount whose wrapper or tax-rate totals disagree", () => {
+    const body = clone(bodyOf(validE31WithDiscount));
+    (body.descuentosORecargos as unknown as Record<string, unknown>).unexpected = true;
+    expect(assessDosaDocumentBarrier(body, ctx).allowed).toBe(false);
+    const wrongRate = clone(bodyOf(validE31Mixed));
+    wrongRate.encabezado.totales.MontoGravadoI1 = "150.00";
+    expect(assessDosaDocumentBarrier(wrongRate, ctx).allowed).toBe(false);
+  });
   it("rechaza totales que no cuadran con las líneas", () => {
     const body = clone(bodyOf(validE31WithItbis));
     body.encabezado.totales.MontoTotal = "1.00";

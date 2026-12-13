@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { type Prisma, type ProductItemType } from "@prisma/client";
 import { requireTenant, type TenantUser } from "../../auth/tenant-context";
 import { dec, money } from "../fiscal-core/ecf-money";
+import { EcfLineRepresentationError, representEcfLine } from "../fiscal-core/ecf-line-representation";
 import { fingerprint } from "../documents/ecf-document-idempotency.service";
 import { effectiveLineClassification } from "../documents/ecf-line-classification.policy";
 import type { EcfSaleSnapshot, EcfSaleSnapshotLine } from "./ecf-sale-adapter";
@@ -135,10 +136,31 @@ export class EcfSaleFiscalAdapter {
     const buyerCheck = assertBuyerForDocumentType(input.documentType, buyer);
     if (!buyerCheck.ok) return buyerCheck;
 
+    // New sales keep commercial discounts separate from the general discount.
+    // Recover the fiscal allocation from the frozen gross/net amounts, without
+    // recalculating tax or changing historical rows. Legacy allocations whose
+    // sum already matches the header retain their original representation.
+    const storedDiscount = sale.items.reduce((sum, item) =>
+      sum + toCents(item.lineDiscountAmount.toString()), 0);
+    const totalDiscount = toCents(sale.discountAmount.toString());
+    const fiscalDiscounts = sale.items.map((item) => {
+      const original = toCents(item.lineDiscountAmount.toString());
+      if (storedDiscount === totalDiscount) return original;
+      const net = toCents(item.taxableBase.toString()) + toCents(item.exemptAmount.toString())
+        + (item.taxIncluded ? toCents(item.taxAmount.toString()) : 0);
+      const allocated = toCents(item.grossAmount.toString()) - net;
+      return allocated;
+    });
+    if (fiscalDiscounts.some((discount, index) =>
+      discount < toCents(sale.items[index].lineDiscountAmount.toString()),
+    )) {
+      return fiscalFailure("ECF_SALE_TOTALS_MISMATCH",
+        "El descuento de una partida no coincide con sus importes guardados.");
+    }
     const reconciliation = reconcileSaleTotals({
-      lines: sale.items.map((item) => ({
+      lines: sale.items.map((item, index) => ({
         grossAmount: item.grossAmount.toString(),
-        lineDiscountAmount: item.lineDiscountAmount.toString(),
+        lineDiscountAmount: money(dec(fiscalDiscounts[index]).div(100)).toString(),
         taxableBase: item.taxableBase.toString(),
         exemptAmount: item.exemptAmount.toString(),
         taxAmount: item.taxAmount.toString(),
@@ -153,6 +175,21 @@ export class EcfSaleFiscalAdapter {
     });
     if (!reconciliation.ok) return reconciliation;
 
+    // A new checkout freezes commercial (possibly tax-inclusive) discounts.
+    // Validate that evidence above, then express only the fiscal discount net
+    // of ITBIS. Do not inflate the original fiscal price by treating a gross
+    // discount as a net discount. Legacy NULL snapshots retain their mapping.
+    const initial = sale.initialRequestSnapshot;
+    if (initial && typeof initial === "object" && !Array.isArray(initial) && initial.version === 1) {
+      sale.items.forEach((item, index) => {
+        if (fiscalDiscounts[index] === 0 || !item.taxIncluded || item.taxExempt) return;
+        const originalBase = money(dec(item.grossAmount).div(dec(1).plus(item.taxRate)));
+        const netBase = dec(item.taxableBase).plus(item.exemptAmount);
+        fiscalDiscounts[index] = Math.max(0, toCents(originalBase.minus(netBase).toString()));
+      });
+      reconciliation.value.totals.discountAmount = money(dec(fiscalDiscounts.reduce((sum, value) => sum + value, 0)).div(100)).toFixed(2);
+    }
+
     const lines: EcfSaleSnapshotLine[] = [];
     // Clasificaciones supervisadas de las partidas que no tienen producto, en
     // UNA sola consulta y sin tocar la venta. Solo aplican cuando la venta no
@@ -163,7 +200,7 @@ export class EcfSaleFiscalAdapter {
         .filter((item) => item.itemTypeSnapshot === null)
         .map((item) => item.id),
     );
-    for (const item of sale.items) {
+    for (const [itemIndex, item] of sale.items.entries()) {
       // La clasificación CONGELADA en la venta manda siempre. Si falta, se usa
       // la supervisada (una decisión humana, fechada y auditada). Leer el
       // producto actual NO es evidencia histórica de cómo se emitió la venta.
@@ -200,11 +237,12 @@ export class EcfSaleFiscalAdapter {
           "Una partida tiene cantidad cero o negativa.",
         );
       }
-      const unitPrice = dec(netCents + toCents(item.lineDiscountAmount.toString()))
+      const fiscalDiscount = money(dec(fiscalDiscounts[itemIndex]).div(100));
+      const unitPrice = dec(netCents + fiscalDiscounts[itemIndex])
         .div(100)
         .div(quantity);
       const reproduced = money(
-        quantity.mul(unitPrice).minus(item.lineDiscountAmount.toString()),
+        quantity.mul(unitPrice).minus(fiscalDiscount),
       );
       const expectedNet = money(dec(netCents).div(100));
       if (!reproduced.eq(expectedNet)) {
@@ -213,12 +251,23 @@ export class EcfSaleFiscalAdapter {
           "Una partida no admite un precio unitario y un descuento coherentes con su base persistida.",
         );
       }
+      try { representEcfLine({ quantity, unitPrice, discountAmount: fiscalDiscount }); }
+      catch (error) {
+        if (error instanceof EcfLineRepresentationError) return fiscalFailure(error.code,
+          error.code === "ECF_QUANTITY_PRECISION_UNSUPPORTED"
+            ? "La cantidad fiscal admite hasta dos decimales. Revisa la partida antes de cobrar."
+            : "Esta partida no admite un precio fiscal de cuatro decimales sin cambiar su importe. Divide la partida en cantidades menores antes de cobrar.");
+        throw error;
+      }
 
       lines.push({
+        sourceSaleItemId: item.id,
         name: item.productNameSnapshot,
         quantity: item.qty.toString(),
         unitPrice: unitPrice.toFixed(10),
-        discountAmount: item.lineDiscountAmount.toString(),
+        discountAmount: fiscalDiscount.toString(),
+        ...(initial && typeof initial === "object" && !Array.isArray(initial) && initial.version === 1
+          ? { taxAmount: money(item.taxAmount).toFixed(2) } : {}),
         taxCategory: category.value,
         goodServiceIndicator: classification.value,
         // Unidad HISTÓRICA de la partida: la que estaba vigente al vender. Si el

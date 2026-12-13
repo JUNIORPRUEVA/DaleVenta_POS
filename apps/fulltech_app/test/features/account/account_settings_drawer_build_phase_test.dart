@@ -60,6 +60,8 @@ UserModel _adminUser() => UserModel(
 
 class _CashRepo implements CashRepository {
   @override
+  Future<ActiveCashSession?> reconcilePendingOpenings() async => null;
+  @override
   bool lastStateFromCache = false;
 
   @override

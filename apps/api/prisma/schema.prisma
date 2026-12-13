@@ -4097,6 +4097,7 @@ model Sale {
   clientRequestId         String?      @map("client_request_id")
   posTicketId             String?      @map("pos_ticket_id") @db.VarChar(128)
   sourceQuotationId       String?      @map("source_quotation_id") @db.Uuid
+  initialRequestSnapshot  Json?        @map("initial_request_snapshot")
   refundedSaleId          String?      @map("refunded_sale_id") @db.Uuid
   saleDate                DateTime     @default(now())
   note                    String?

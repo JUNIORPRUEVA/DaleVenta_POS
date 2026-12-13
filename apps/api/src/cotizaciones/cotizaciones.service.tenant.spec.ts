@@ -1,4 +1,5 @@
 import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { CotizacionesService } from "./cotizaciones.service";
 
 describe("CotizacionesService tenant isolation", () => {
@@ -169,13 +170,15 @@ describe("CotizacionesService tenant isolation", () => {
     });
     (service as any).taxes.resolvePriceMode.mockReturnValue("NO_TAX");
     (service as any).taxes.calculatorService.calculate.mockReturnValue({
-      subtotal: { toString: () => "100" },
-      discountAmount: 0,
-      taxableBase: 0,
-      taxAmount: 0,
-      exemptAmount: 100,
-      total: { minus: () => ({}) },
-      lines: [{ lineTotal: { minus: () => ({}) }, grossAmount: 100, discountAmount: 0, taxableBase: 0, taxRate: 0, taxAmount: 0, exemptAmount: 100, taxIncluded: false, taxExempt: true }],
+      subtotal: new Prisma.Decimal(100),
+      discountAmount: new Prisma.Decimal(0),
+      taxableBase: new Prisma.Decimal(0),
+      taxAmount: new Prisma.Decimal(0),
+      exemptAmount: new Prisma.Decimal(100),
+      total: new Prisma.Decimal(100),
+      lines: [{ lineTotal: new Prisma.Decimal(100), grossAmount: new Prisma.Decimal(100), discountAmount: new Prisma.Decimal(0),
+        taxableBase: new Prisma.Decimal(0), taxRate: new Prisma.Decimal(0), taxAmount: new Prisma.Decimal(0),
+        exemptAmount: new Prisma.Decimal(100), taxIncluded: false, taxExempt: true }],
     });
 
     await expect(

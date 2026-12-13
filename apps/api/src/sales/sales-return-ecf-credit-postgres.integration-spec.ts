@@ -1,9 +1,12 @@
 import { EcfDocumentQueryService } from "../ecf/documents/ecf-document-query.service";
 import { randomUUID } from "node:crypto";
+import { Prisma } from "@prisma/client";
 import { isEcfLocalTarget } from "../ecf/ecf-local-target";
 import { PrismaService } from "../prisma/prisma.service";
 import type { TenantUser } from "../auth/tenant-context";
 import { EcfSequenceService } from "../ecf/documents/ecf-sequence.service";
+import { EcfPreparationService } from "../ecf/documents/ecf-preparation.service";
+import { ecfRefundRequestId } from "../ecf/documents/ecf-refund-identity";
 import { SalesService } from "./sales.service";
 
 // Suite opt-in sobre la base efímera. Comprueba el cableado REAL entre la
@@ -115,10 +118,13 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
    * usa el flujo fiscal electrónico).
    */
   async function seededSale(
-    options: { withAcceptedDocument?: boolean; documentType?: "E31" | "E32" } = {},
+    options: { withAcceptedDocument?: boolean; documentType?: "E31" | "E32"; rounding?: boolean; freeItem?: boolean } = {},
   ): Promise<Seeded> {
     const { companyId, user } = await tenant();
     const originalType = options.documentType ?? "E31";
+    const total = options.rounding ? "346.84" : options.freeItem ? "100.00" : "177.00";
+    const base = options.rounding ? "299.00" : options.freeItem ? "84.75" : "150.00";
+    const tax = options.rounding ? "47.84" : options.freeItem ? "15.25" : "27.00";
     const encf = `${originalType}${String(Math.floor(Math.random() * 1e10)).padStart(10, "0")}`;
 
     const cashSession = await prisma.cashSession.create({
@@ -137,13 +143,16 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
         cashSessionId: cashSession.id,
         kind: "invoice",
         status: "COMPLETED",
-        totalSold: "177.00",
+        totalSold: total,
+        paymentCashAmount: total,
         totalCost: "2.00",
-        totalProfit: "175.00",
+        totalProfit: new Prisma.Decimal(total).minus(2),
         commissionAmount: "0.00",
-        taxableBase: "150.00",
+        taxableBase: base,
         exemptAmount: "0.00",
-        taxAmount: "27.00",
+        taxAmount: tax,
+        discountAmount: options.rounding ? "1.00" : options.freeItem ? ".58" : "0.00",
+        ...((options.rounding || options.freeItem) ? { initialRequestSnapshot: { version: 1 }, fiscalVoucherType: originalType } : {}),
         fiscalTaxEnabled: true,
         issuerNameSnapshot: "Emisor Sintético SRL",
         issuerTaxIdSnapshot: "101000001",
@@ -154,10 +163,16 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
     });
 
     const itemIds: string[] = [];
-    for (const line of [
+    const definitions = options.rounding ? [
+      { name: "Rounded product", qty: "3", unitPrice: "100.00", base, tax },
+    ] : options.freeItem ? [
+      { name: "Free product", qty: "2", unitPrice: ".29", base: "0.00", tax: "0.00" },
+      { name: "Paid product", qty: "1", unitPrice: "100.00", base, tax },
+    ] : [
       { name: "Gravado A", qty: "2", unitPrice: "50.00", base: "100.00", tax: "18.00" },
       { name: "Gravado B", qty: "1", unitPrice: "50.00", base: "50.00", tax: "9.00" },
-    ]) {
+    ];
+    for (const line of definitions) {
       const product = await prisma.product.create({
         data: {
           companyId,
@@ -178,14 +193,15 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
           qty: line.qty,
           priceSoldUnit: line.unitPrice,
           grossAmount: (Number(line.qty) * Number(line.unitPrice)).toFixed(2),
-          lineDiscountAmount: "0.00",
+          lineDiscountAmount: options.freeItem && line.name === "Free product" ? ".58" : "0.00",
           taxableBase: line.base,
-          taxRate: "0.1800",
+          taxRate: options.rounding ? ".1600" : ".1800",
           taxAmount: line.tax,
           exemptAmount: "0.00",
           taxExempt: false,
+          taxIncluded: options.freeItem === true,
           costUnitSnapshot: "1.00",
-          subtotalSold: line.base,
+          subtotalSold: options.rounding || options.freeItem ? new Prisma.Decimal(line.base).plus(line.tax) : line.base,
           subtotalCost: "1.00",
           profit: "0.00",
           itemTypeSnapshot: "PRODUCT",
@@ -210,7 +226,7 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
           idempotencyKey: `synthetic-original-${randomUUID()}`,
           payloadFingerprint: "b".repeat(64),
           fiscalSnapshot: {
-            total: "177.00",
+            total,
             currency: "DOP",
             issueDate: "2026-10-14",
             issuerRnc: "101000001",
@@ -262,6 +278,64 @@ uat("devolución de venta con comprobante aceptado E31/E32 (E34) on PostgreSQL",
     prisma.ecfElectronicDocument.count({
       where: { companyId, documentType: "E34" },
     });
+
+  it("persists three E34 notes equal to their refunds and closes the original fiscal balance", async () => {
+    const seeded = await seededSale({ rounding: true });
+    const totals: string[] = [];
+    for (let n = 0; n < 3; n++) {
+      const dto = returnDto(seeded, { items: [{ saleItemId: seeded.itemIds[0], qty: 1 }] });
+      const refund = await sales.returnSale(seeded.user, seeded.saleId, dto as never);
+      expect((refund as any).ecfCreditPending).toBeUndefined();
+      const credit = (refund as any).ecfCreditNote;
+      expect(credit?.documentId).toBeTruthy();
+      const reservation = await prisma.ecfCreditReservation.findFirstOrThrow({ where: { companyId: seeded.companyId,
+        creditDocumentId: credit.documentId } });
+      expect(reservation.amount.eq(refund.totalSold.abs())).toBe(true);
+      const note = await prisma.ecfElectronicDocument.findFirstOrThrow({ where: { companyId: seeded.companyId, id: credit.documentId } });
+      expect(new Prisma.Decimal((note.fiscalDocument as any).totals.total).eq(refund.totalSold.abs())).toBe(true);
+      const replay = await sales.returnSale(seeded.user, seeded.saleId, dto as never);
+      expect(replay.id).toBe(refund.id); expect((replay as any).ecfCreditNote.documentId).toBe(credit.documentId);
+      totals.push(reservation.amount.toFixed(2));
+    }
+    expect(totals).toEqual(["115.61", "115.62", "115.61"]);
+    expect(await e34Count(seeded.companyId)).toBe(3);
+    const reservations = await prisma.ecfCreditReservation.findMany({ where: { companyId: seeded.companyId } });
+    expect(reservations.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0)).toFixed(2)).toBe("346.84");
+    expect(await prisma.ecfElectronicDocumentAttempt.count({ where: { companyId: seeded.companyId, operation: "SEND_TO_PROVIDER" } })).toBe(0);
+  });
+
+  it("persists an exact partial credit with a fully discounted product", async () => {
+    const seeded = await seededSale({ freeItem: true });
+    const refund = await sales.returnSale(seeded.user, seeded.saleId,
+      returnDto(seeded, { items: seeded.itemIds.map(saleItemId => ({ saleItemId, qty: 1 })) }) as never);
+    expect(refund.totalSold.toFixed(2)).toBe("-100.00");
+    expect((refund as any).ecfCreditPending).toBeUndefined();
+    const credit = (refund as any).ecfCreditNote;
+    const reservation = await prisma.ecfCreditReservation.findFirstOrThrow({ where: { companyId: seeded.companyId, creditDocumentId: credit.documentId } });
+    expect(reservation.amount.toFixed(2)).toBe("100.00");
+    const note = await prisma.ecfElectronicDocument.findFirstOrThrow({ where: { companyId: seeded.companyId, id: credit.documentId } });
+    expect((note.fiscalDocument as any).lines.every((line: any) => Number(line.unitPrice) >= 0)).toBe(true);
+    const freeOnly = await sales.returnSale(seeded.user, seeded.saleId,
+      returnDto(seeded, { items: [{ saleItemId: seeded.itemIds[0], qty: 1 }] }) as never);
+    expect(freeOnly.totalSold.isZero()).toBe(true);
+    expect((freeOnly as any).ecfCreditPending).toBeUndefined();
+    expect((freeOnly as any).ecfCreditNote).toBeUndefined();
+    expect(await e34Count(seeded.companyId)).toBe(1);
+  });
+
+  it("cannot attach another company's persisted refund to a fiscal note", async () => {
+    const a = await seededSale(), b = await seededSale({ withAcceptedDocument: false });
+    const refund = await sales.returnSale(b.user, b.saleId,
+      returnDto(b, { items: [{ saleItemId: b.itemIds[0], qty: 1 }] }) as never);
+    const original = await prisma.ecfElectronicDocument.findFirstOrThrow({ where: { companyId: a.companyId, sourceId: a.saleId } });
+    const result = await new EcfPreparationService(prisma).prepareCreditNote(a.user, {
+      originalDocumentId: original.id, clientRequestId: ecfRefundRequestId(refund.id), refundKind: "PARTIAL",
+      lines: [{ lineNumber: 1, quantity: 1 }], modificationCode: 3, modificationReason: "Synthetic isolation check",
+      paymentType: 1, creditNoteIndicator: 0,
+    }, refund.id);
+    expect(result).toMatchObject({ ok: false, code: "ECF_REFUND_NOT_FOUND" });
+    expect(await e34Count(a.companyId)).toBe(0);
+  });
 
   it("una devolución parcial prepara su nota E34 con e-NCF autorizado", async () => {
     const seeded = await seededSale();

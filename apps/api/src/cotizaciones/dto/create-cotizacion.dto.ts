@@ -3,6 +3,10 @@ import { IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, I
 
 export class CreateCotizacionItemDto {
   @IsOptional()
+  @IsBoolean()
+  manualUnitPriceOverride?: boolean;
+
+  @IsOptional()
   @IsUUID()
   productId?: string;
 

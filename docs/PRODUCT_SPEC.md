@@ -1,5 +1,95 @@
 # FullPOS Cloud Product Spec
 
+Checkout recovery continuity (local candidate, 2026-12-12): pressing Cobrar on a
+ticket with an unresolved original attempt checks that attempt before refusing
+the reservation. If a valid technical or administrative closure is obtained,
+the same user-requested checkout continues with a fresh identity and the original
+articles, payment allocation and fiscal selection. It does not wait for the
+background polling tick. Independent tickets remain usable without checking an
+old incident. An inconclusive result does not authorize charging the same sale
+again; the original evidence and identity stay protected. Staged technical closure
+still requires its existing rollout flag and eligibility conditions.
+
+Automatic recovery follow-up (local candidate, 2026-12-12): operations already
+registered under their original request identity are confirmed without opening
+the recovery screen, including server notices whose source journal was retired.
+While the app is running and connected, bounded background passes continue
+across restarts with a persisted owner-specific cursor. A single page action
+checks local charge attempts and published company cases; it never charges again.
+This is exact registration confirmation, not an assertion that a bank transfer
+arrived. Updated source clients can opt their cases into a staged three-hour
+technical closure, disabled by default until coordinated rollout. If no sale
+or related cash movement exists, the server atomically closes the original
+registration identity so a late request cannot subsequently create that invoice.
+The app archives evidence and permits a fresh attempt on the preserved ticket;
+it never resends a payment automatically. This is not a statement that the
+business received no cash or transfer. Declared received-money obligations
+remain unchanged. Contradictory/mismatched records and escalated reviews stay
+protected for the administrator. Old source apps are not automatically opted in.
+Real customer cases still require rollout and verification of their original
+request identities. No production flag or business data is changed by this work.
+
+Cash and grouped recovery (local candidate, 2026-12-12): a lost opening response
+must not leave a confirmed old opening blocking the business indefinitely. The
+app checks the original opening on startup/state reads, reconnection and opening.
+Confirmed open shifts are recovered; confirmed closed openings release the old
+block. Missing or contradictory evidence stays protected until verified; the app
+does not erase uncertainty or open a second identity to bypass it. Shift age and
+valid offline authorization remain enforced.
+
+For many charges already present in history, the administrator can use
+"Verificar y confirmar todos" in recovery. It checks original identities and
+amounts, confirms only matching registered operations and retains an individual
+audit. It never charges the customer again or treats "not found" as proof of no
+payment. Large local lists group by date/payment; company cases are collapsed as
+a group. Progress, pause/stop and the remaining count make partial completion
+explicit. Automatic review submission can also confirm matching existing records
+without requiring a manual decision. Ambiguous cases keep their existing
+individual review path; no blind bulk declaration of money received is offered.
+
+Recovery concurrency correction (local, 2026-12-12): an outdated response must
+not bring back a charge already confirmed by another recovery path. Switching
+account must not return the previous account's shift, including when the old
+check is just finishing. When another device already opened a valid shift,
+an initial online opening can recover it after fresh server confirmation,
+preserving its real opening balance and an audit of the unused opening request.
+This does not create a deposit or another shift. Contradictory or unavailable
+evidence remains protected. In-flight foreground openings are not published as
+incidents before their outcome is known; uncertain failures remain recoverable.
+
+Fiscal precision candidate (local, 2026-12-12): electronic checkout warns before
+payment when a quantity exceeds two decimals. It preserves the editable ticket
+and does not silently round or create a charge. Normal sales keep their configured
+unit precision. Fiscal item prices preserve up to four decimals and must reproduce
+the saved amount; an unrepresentable line is rejected with guidance to split it
+into smaller quantities. A confirmed local rejection leaves no sale/cash/numbering
+effect or false unresolved charge; unknown outcomes still require verification.
+Commercial discounts and totals remain unchanged; the provider document expresses
+the tax-exclusive discount and corresponding tax separately. DOSA discounts are
+declared once through its documented adjustment block, with totals already reduced.
+This candidate is not yet published or externally accepted.
+
+Mixed-rate included-tax correction (local, 2026-12-12): a sale combining16% and18%
+keeps the paid amount and the ITBIS already stored for each rate. Each rate is
+reconciled separately using complete frozen tax evidence; a combined two-cent
+rounding difference is not grounds to reject an otherwise coherent invoice.
+Missing/inconsistent evidence, excessive differences within one rate and changed
+header taxes remain rejected. Total credit notes preserve the original amount;
+partial credits match their stored financial refund exactly. A typed
+local validation failure rolls back the sale and returns a definitive rejection,
+allowing correction of the same ticket without an unnecessary uncertain charge.
+Existing unknown outcomes and previously frozen documents remain protected.
+
+Partial-return correction (local candidate, 2026-12-12): repeated returns use the
+original amount and the actual prior returns, so the last quantity closes the
+remaining cents. Every new financial refund has total=base+exempt+ITBIS, and its
+linked E34 uses those same persisted amounts. Fully discounted items contribute
+zero rather than a negative fiscal base. A return containing only zero-value
+items retains its quantity/inventory history without a false pending zero-value
+credit note. Existing unknown fiscal outcomes keep their supervision. Historical
+sales/refunds/notes are not repaired or rewritten by this change; contradictory
+remaining balances receive a clear rejection before another financial write.
+
 Windows updater refinement (2026-12-04 local candidate): automatic public update
 checks recover from transient failures without consuming the successful lifecycle
 throttle. Bounded GET retries and a fixed production-only HTTPS fallback never
@@ -24,6 +114,36 @@ Last audited: 2026-09-02.
 This document describes confirmed product behavior from repository evidence only. Business rules not directly evidenced here are marked for owner validation.
 
 ## Product Purpose
+
+Final checkout corrections (2026-12-12, local candidate, not deployed): a
+note-only quotation update preserves the latest financial values; stale
+financial edits receive `QUOTATION_VERSION_CONFLICT` before changing rows.
+Confirmed request replays compare normalized initial amounts instead of later
+credit collections, and remain recoverable after their quotation is deleted.
+Changing a declared original price is rejected. Editable cart rows use current
+tax calculations without overwriting historical snapshots. Included-tax cent
+allocation uses exact remainders with stable line-order tie breaking. Required
+temporary authorization scopes take priority over unrelated cached grants.
+Evidence and rollout limitations: `docs/audits/FINAL_ECF_FIX_20261212.md`.
+
+Deep checkout safeguards (2026-12-12, local candidate, not deployed): conversion
+of a quotation is serialized in the sale transaction; a different checkout of an
+already converted quotation receives a typed conflict and original sale reference.
+Quotation customer edits validate tenant ownership. Partial financial edits save
+header and line snapshots together; new cost/profit values use rounded line costs
+and revenue excluding ITBIS. Decimal products/discounts and explicit zero tax rates
+match the API. Payment confirmation rejects a changed financial snapshot. Scoped
+temporary authorizations may coexist in memory; immutable replay grants no new
+write authority. Historical records are preserved and inconsistent legacy quotes
+must be reviewed before conversion. Evidence: `docs/audits/DEEP_ECF_FIX_PLAN_20261212.md`.
+
+Tax mode clarification (2026-12-12, local candidate, not deployed): explicit
+`NO_TAX` remains exempt even when company taxes are enabled. A missing product
+price mode inherits the company configuration; quotation drafts represent that
+absence internally with an empty string and omit it from the API DTO. Product
+refreshes can restore inheritance without turning absence into an exemption.
+Saved fiscal snapshots and explicit historical modes are preserved; no data
+backfill or migration of existing quotes is performed.
 
 Checkout/recovery correction (2026-12-10, local candidate): confirmed checkout
 rejections preserve an editable ticket without leaving a false unresolved

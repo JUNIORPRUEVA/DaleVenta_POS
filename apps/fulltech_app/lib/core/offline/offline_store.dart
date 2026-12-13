@@ -11,6 +11,7 @@ import '../storage/resilient_local_database.dart';
 import '../storage/local_migration_backup.dart';
 import 'pending_sync_action.dart';
 import 'sale_attempt_audit.dart';
+import 'sale_registration_closure.dart';
 import 'pos_sale_identity.dart';
 
 class OfflineStore {
@@ -836,7 +837,8 @@ class OfflineStore {
       final previous = byKey[key];
       if (previous == null) return revision;
       if (previous.status != 'review_resolved' ||
-          previous.payload['recoveryReviewStatus'] != 'RESOLVED_NOT_PERFORMED' ||
+          (previous.payload['recoveryReviewStatus'] != 'RESOLVED_NOT_PERFORMED' &&
+              !isClosedUnregisteredAttempt(previous)) ||
           (previous.payload['recoveryReviewId'] is! String) ||
           (previous.payload['recoveryReviewId'] as String).trim().isEmpty) {
         return revision;
@@ -1019,11 +1021,24 @@ class OfflineStore {
       await appendSaleAttemptAudit(entry);
       if (entry.decision.isManual) {
         final rows = await listPendingActions(limit: null);
-        final found = rows.where((a) => a.id == pendingActionId);
+        final found = rows.where((a) => a.id == pendingActionId &&
+          a.companyId == entry.companyId && a.userId == entry.userId);
         if (found.isEmpty) return false;
         await updatePendingAction(found.single.copyWith(status: 'review_resolved', permanent: true));
       } else {
-        await removePendingAction(pendingActionId);
+        final prefs=await SharedPreferences.getInstance();
+        final raw=prefs.getString(_webPendingKey);
+        final rows=raw==null?<dynamic>[]:jsonDecode(raw) as List;
+        final found=rows.whereType<Map>().where((row)=>row['id']==pendingActionId &&
+          row['companyId']==entry.companyId && row['userId']==entry.userId);
+        if(found.isEmpty)return false;
+        if(found.any((row)=>isWithdrawnSaleRegistration(PendingSyncAction.fromMap(Map<String,dynamic>.from(row)))))return true;
+        // No await between this read and set invocation: preserve a newly
+        // archived identity against an overlapping callback in this app.
+        if(!await prefs.setString(_webPendingKey,jsonEncode(rows.where((row)=>row is! Map ||
+            row['id']!=pendingActionId || row['companyId']!=entry.companyId || row['userId']!=entry.userId).toList()))) {
+          throw StateError('No se pudo conservar la resolución del intento.');
+        }
       }
       return true;
     }
@@ -1040,17 +1055,25 @@ class OfflineStore {
         entry.toRow(),
         conflictAlgorithm: ConflictAlgorithm.ignore,
       );
+      final archivedRows=await txn.query('pending_actions',where:'id = ? AND company_id = ? AND user_id = ?',
+        whereArgs:[pendingActionId,entry.companyId,entry.userId],limit:1);
+      if(archivedRows.isEmpty)return;
+      if(archivedRows.isNotEmpty && isWithdrawnSaleRegistration(PendingSyncAction.fromMap({
+        ...archivedRows.single,'payload':jsonDecode('${archivedRows.single['payload']??'{}'}'),
+      }))) {
+        removed=true;return;
+      }
       if (entry.decision.isManual) {
         removed = await txn.update('pending_actions', {
           'status': 'review_resolved', 'permanent': 1,
           'updated_at': DateTime.now().toUtc().millisecondsSinceEpoch,
-        }, where: 'id = ?', whereArgs: [pendingActionId]) > 0;
+        }, where: 'id = ? AND company_id = ? AND user_id = ?', whereArgs: [pendingActionId,entry.companyId,entry.userId]) > 0;
         return;
       }
       final deleted = await txn.delete(
         'pending_actions',
-        where: 'id = ?',
-        whereArgs: [pendingActionId],
+        where: 'id = ? AND company_id = ? AND user_id = ?',
+        whereArgs: [pendingActionId,entry.companyId,entry.userId],
       );
       removed = deleted > 0;
     });
@@ -1228,8 +1251,9 @@ class OfflineStore {
       await txn.update(
         'offline_inventory_intents',
         {'status': 'synced', 'updated_at': now.millisecondsSinceEpoch},
-        where: 'company_id = ? AND idempotency_key LIKE ? AND status != ?',
-        whereArgs: [cleanCompanyId, '$cleanRequestId:inventory:%', 'synced'],
+        where: 'company_id = ? AND sale_local_id IN '
+            '(SELECT local_id FROM offline_sales WHERE company_id = ? AND client_request_id = ?) AND status != ?',
+        whereArgs: [cleanCompanyId, cleanCompanyId, cleanRequestId, 'synced'],
       );
     });
   }
@@ -1238,6 +1262,7 @@ class OfflineStore {
     required String companyId,
     required String clientRequestId,
     required Map<String, dynamic> conflict,
+    bool protectSynced = false,
   }) async {
     final cleanCompanyId = companyId.trim();
     final cleanRequestId = clientRequestId.trim();
@@ -1254,6 +1279,7 @@ class OfflineStore {
       final nextRows = decoded
           .map((row) {
             if (row is! Map) return row;
+            if (protectSynced && row['status'] == 'synced') return row;
             if (row['companyId']?.toString() != cleanCompanyId ||
                 row['clientRequestId']?.toString() != cleanRequestId) {
               return row;
@@ -1273,21 +1299,23 @@ class OfflineStore {
     final db = await _dbOrNull();
     if (db == null) return;
     await db.transaction((txn) async {
-      await txn.update(
+      final changed = await txn.update(
         'offline_sales',
         {
           'status': 'conflict',
           'error': encoded,
           'updated_at': now.millisecondsSinceEpoch,
         },
-        where: 'company_id = ? AND client_request_id = ?',
+        where: 'company_id = ? AND client_request_id = ?${protectSynced ? " AND status != 'synced'" : ""}',
         whereArgs: [cleanCompanyId, cleanRequestId],
       );
+      if (protectSynced && changed == 0) return;
       await txn.update(
         'offline_inventory_intents',
         {'status': 'conflict', 'updated_at': now.millisecondsSinceEpoch},
-        where: 'company_id = ? AND idempotency_key LIKE ? AND status != ?',
-        whereArgs: [cleanCompanyId, '$cleanRequestId:inventory:%', 'synced'],
+        where: 'company_id = ? AND sale_local_id IN '
+            '(SELECT local_id FROM offline_sales WHERE company_id = ? AND client_request_id = ?) AND status != ?',
+        whereArgs: [cleanCompanyId, cleanCompanyId, cleanRequestId, 'synced'],
       );
     });
   }
@@ -1750,6 +1778,28 @@ class OfflineStore {
   ) async {
     if (previous.id != next.id || previous.companyId != next.companyId ||
         previous.userId != next.userId) { return false; }
+    if (kIsWeb) {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_webPendingKey);
+      if (raw == null) return false;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      final matches = <int>[];
+      for (var i = 0; i < decoded.length; i++) {
+        final value = decoded[i];
+        if (value is Map && value['id'] == previous.id) matches.add(i);
+      }
+      if (matches.length != 1) return false;
+      final index = matches.single;
+      final current = PendingSyncAction.fromMap(Map<String,dynamic>.from(decoded[index] as Map));
+      if (current.companyId != previous.companyId || current.userId != previous.userId ||
+          current.status != previous.status || current.updatedAt.millisecondsSinceEpoch != previous.updatedAt.millisecondsSinceEpoch ||
+          jsonEncode(current.payload) != jsonEncode(previous.payload)) { return false; }
+      // No await between reading/comparing the current preferences snapshot and
+      // submitting its update: delayed callbacks in this app cannot revive rows.
+      decoded[index] = next.toMap();
+      return prefs.setString(_webPendingKey, jsonEncode(decoded));
+    }
     final db = await _dbOrNull();
     if (db == null) return false; // Financial recovery requires durable storage.
     return await db.update('pending_actions', {
@@ -1757,6 +1807,9 @@ class OfflineStore {
       'permanent': next.permanent ? 1 : 0,
       'updated_at': next.updatedAt.millisecondsSinceEpoch,
       'payload': jsonEncode(next.payload),
+      'error': next.error,
+      'next_attempt_at': next.nextAttemptAt?.millisecondsSinceEpoch,
+      'last_attempt_at': next.lastAttemptAt?.millisecondsSinceEpoch,
     }, where: 'id = ? AND company_id = ? AND user_id = ? AND status = ? '
         'AND updated_at = ? AND payload = ?', whereArgs: [
       previous.id, previous.companyId, previous.userId, previous.status,
@@ -1776,7 +1829,8 @@ class OfflineStore {
     return {
       for (final action in actions)
         if (action.type == type && action.status == 'review_resolved' &&
-            (!onlyNotPerformed || action.payload['recoveryReviewStatus'] == 'RESOLVED_NOT_PERFORMED'))
+            (!onlyNotPerformed || action.payload['recoveryReviewStatus'] == 'RESOLVED_NOT_PERFORMED' ||
+                isClosedUnregisteredAttempt(action)))
           (action.idempotencyKey ?? action.payload['clientRequestId'] ?? action.payload['operationId'] ?? action.id).toString(),
     };
   }

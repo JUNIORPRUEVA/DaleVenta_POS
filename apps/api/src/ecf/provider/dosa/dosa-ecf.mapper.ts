@@ -1,4 +1,6 @@
 import type { EcfIssuanceMetadata } from "../../fiscal-core/alanube-dom.contract";
+import { EcfLineRepresentationError, representEcfLine } from "../../fiscal-core/ecf-line-representation";
+import { declaredEcfTaxes } from "../../fiscal-core/ecf-tax-summary";
 import {
   dec,
   money,
@@ -227,6 +229,7 @@ export function mapEcfToDosaDraft(
   }
 
   const items: DosaEcfItem[] = [];
+  const discounts = new Map<DosaEcfItem["indicadorFacturacion"], ReturnType<typeof dec>>();
   for (const line of document.lines) {
     const unidad = unidadMedida(line);
     if ("blockedReason" in unidad) {
@@ -235,15 +238,28 @@ export function mapEcfToDosaDraft(
       // comprobante fiscal inválido.
       return { ok: false, blockedReason: unidad.blockedReason };
     }
+    let represented: ReturnType<typeof representEcfLine>;
+    try { represented = representEcfLine(line); }
+    catch (error) {
+      if (error instanceof EcfLineRepresentationError) return { ok: false, blockedReason: error.code };
+      throw error;
+    }
+    const indicator = indicadorFacturacion(line);
+    if (indicator === 0 && represented.discount.gt(0)) {
+      return { ok: false, blockedReason: DOSA_MAPPER_BLOCKED.unsupportedFields };
+    }
+    if (represented.discount.gt(0)) {
+      discounts.set(indicator, (discounts.get(indicator) ?? dec(0)).plus(represented.discount));
+    }
     items.push({
       numeroLinea: line.lineNumber,
-      indicadorFacturacion: indicadorFacturacion(line),
+      indicadorFacturacion: indicator,
       nombreItem: line.name,
       indicadorBienoServicio: indicadorBienoServicio(line),
       ...("code" in unidad ? { unidadMedida: unidad.code } : {}),
       cantidadItem: quantityString(line.quantity),
-      precioUnitarioItem: moneyString(line.unitPrice),
-      montoItem: moneyString(lineAmount(line)),
+      precioUnitarioItem: represented.unitPrice.toFixed(represented.unitPrice.decimalPlaces() > 2 ? 4 : 2),
+      montoItem: moneyString(represented.grossAmount),
     });
   }
 
@@ -315,6 +331,12 @@ export function mapEcfToDosaDraft(
         },
       },
       detallesItems: items,
+      ...(discounts.size ? { descuentosORecargos: { descuentoORecargo: [...discounts.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([indicator, amount], index) => ({ numeroLinea: index + 1,
+          tipoAjuste: "D" as const, descripcionDescuentooRecargo: "Descuento de partidas",
+          tipoValor: "$" as const, montoDescuentooRecargo: moneyString(amount),
+          indicadorFacturacionDescuentooRecargo: indicator })) } } : {}),
       ...(document.reference?.originalENcf
         ? {
             informacionReferencia: {
@@ -386,29 +408,17 @@ function summarizeTaxes(
       .reduce((total, line) => total.plus(lineAmount(line)), dec(0));
 
   const itbis = (category: EcfLine["taxCategory"]) =>
-    document.lines
-      .filter((line) => line.taxCategory === category)
-      .reduce(
-        (total, line) =>
-          total.plus(
-            money(
-              lineAmount(line)
-                .times(RATE_BY_CATEGORY[category])
-                .dividedBy(100),
-            ),
-          ),
-        dec(0),
-      );
+    money(base(category).times(RATE_BY_CATEGORY[category]).dividedBy(100));
 
   const baseI1 = base("ITBIS_18");
   const baseI2 = base("ITBIS_16");
   const baseI3 = base("ITBIS_0");
   const exempt = base("EXEMPT");
-  const itbisI1 = itbis("ITBIS_18");
-  const itbisI2 = itbis("ITBIS_16");
+  let itbisI1 = itbis("ITBIS_18");
+  let itbisI2 = itbis("ITBIS_16");
   const itbisI3 = itbis("ITBIS_0");
   const taxableBase = baseI1.plus(baseI2).plus(baseI3);
-  const itbisTotal = itbisI1.plus(itbisI2).plus(itbisI3);
+  let itbisTotal = itbisI1.plus(itbisI2).plus(itbisI3);
 
   const limit = dec("0.01");
   if (taxableBase.minus(dec(document.totals.taxableBase)).abs().gt(limit)) {
@@ -416,15 +426,18 @@ function summarizeTaxes(
       blockedReason: `${DOSA_MAPPER_BLOCKED.taxableBaseMismatch}:${moneyString(taxableBase)}!=${moneyString(dec(document.totals.taxableBase))}`,
     };
   }
-  if (itbisTotal.minus(dec(document.totals.itbisAmount)).abs().gt(limit)) {
-    return {
-      blockedReason: `${DOSA_MAPPER_BLOCKED.itbisTotalsMismatch}:${moneyString(itbisTotal)}!=${moneyString(dec(document.totals.itbisAmount))}`,
-    };
-  }
   if (exempt.minus(dec(document.totals.exemptAmount)).abs().gt(limit)) {
     return {
       blockedReason: `${DOSA_MAPPER_BLOCKED.taxableBaseMismatch}:exento:${moneyString(exempt)}!=${moneyString(dec(document.totals.exemptAmount))}`,
     };
+  }
+  try {
+    const declared = declaredEcfTaxes(document);
+    itbisI1 = declared.get("ITBIS_18")!.tax;
+    itbisI2 = declared.get("ITBIS_16")!.tax;
+    itbisTotal = itbisI1.plus(itbisI2).plus(itbisI3);
+  } catch {
+    return { blockedReason: DOSA_MAPPER_BLOCKED.itbisTotalsMismatch };
   }
 
   return {

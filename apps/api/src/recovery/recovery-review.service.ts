@@ -1,15 +1,45 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, RecoveryReviewCase } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { requireTenant, TenantUser } from '../auth/tenant-context';
 import { PrismaService } from '../prisma/prisma.service';
 import { RecoveryDecisionDto, SubmitRecoveryReviewDto } from './recovery-review.dto';
+import { lockSaleRegistration, REQUEST_CLOSURE_MECHANISM, UNREGISTERED_REQUEST_STATUS } from './sale-request-registration';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RESOLVED=['RESOLVED_REGISTERED','RESOLVED_NOT_PERFORMED'];
+const RESOLVED=['RESOLVED_REGISTERED','RESOLVED_NOT_PERFORMED',UNREGISTERED_REQUEST_STATUS];
+const AUTO_CLOSE_AFTER_MS=3*60*60*1000;
 @Injectable()
 export class RecoveryReviewService {
+  private readonly polling = new Map<string,number>();
   constructor(private readonly prisma:PrismaService) {}
+  /** Reconcile persisted cases even after the original device retired its journal.
+   * Cashiers can trigger evidence-only checks of their own cases, never decisions.
+   */
+  async reconcile(user:TenantUser,cursor?:string) {
+    const where=this.ownerWhere(user);
+    const key=`${where.companyId}:${user.id}`;
+    const now=Date.now();
+    const after=this.polling.get(key)??0;
+    if(after>now)throw new HttpException({message:'La comprobación continúa automáticamente.',retryAfterSeconds:Math.ceil((after-now)/1000)},429);
+    if(cursor&&!UUID.test(cursor))throw new BadRequestException('La página de revisiones no es válida.');
+    if(cursor&&!await this.prisma.recoveryReviewCase.findFirst({where:{...where,id:cursor}})){
+      throw new NotFoundException('No encontramos la revisión solicitada.');
+    }
+    this.polling.set(key,now+15_000);
+    if(this.polling.size>1000)for(const [owner,deadline] of this.polling)if(deadline<=now)this.polling.delete(owner);
+    // Confirming the previous page removes its cursor from the OPEN predicate.
+    // Explicit keyset comparison avoids Prisma skipping the next unresolved row.
+    const rows=await this.prisma.recoveryReviewCase.findMany({where:{...where,status:{notIn:RESOLVED},...(cursor?{id:{gt:cursor}}:{})},
+      orderBy:{id:'asc'},take:25});
+    const items=[];
+    const deadline=Date.now()+8000;
+    for(const row of rows){
+      if(items.length>0&&Date.now()>=deadline)break;
+      items.push(await this.confirmRegistered(user,row));
+    }
+    return {items,nextCursor:(items.length<rows.length||rows.length===25)?items[items.length-1].id:null};
+  }
   private requireAdmin(user:TenantUser) {
     if(user.role!=='ADMIN')throw new ForbiddenException('Solo el administrador puede abrir el Centro de recuperación.');
   }
@@ -31,7 +61,13 @@ export class RecoveryReviewService {
   private dto(row:RecoveryReviewCase) {
     return {...row,expectedAmount:row.expectedAmount?.toNumber()??null,
       financiallyConfirmed:row.status==='RESOLVED_REGISTERED',
+      ...(row.status===UNREGISTERED_REQUEST_STATUS?{registrationClosure:this.closureProof(row)}:{}),
       needsIntervention:!RESOLVED.includes(row.status),retryFinancialOperation:false};
+  }
+  private closureProof(row:RecoveryReviewCase) {
+    return {mechanism:REQUEST_CLOSURE_MECHANISM,companyId:row.companyId,sourceUserId:row.sourceUserId,
+      clientRequestId:row.operationId,expectedTotalSold:row.expectedAmount?.toNumber()??null,
+      closedAt:row.updatedAt.toISOString(),lateSubmissionBlocked:true};
   }
   private async get(user:TenantUser,id:string) {
     this.requireAdmin(user);
@@ -55,7 +91,7 @@ export class RecoveryReviewService {
     const events=await this.prisma.recoveryReviewEvent.findMany({where:{companyId:row.companyId,caseId:row.id},orderBy:[{createdAt:'asc'},{id:'asc'}]});
     return {...this.dto(row),events};
   }
-  async submit(user:TenantUser,input:SubmitRecoveryReviewDto) {
+  async submit(user:TenantUser,input:SubmitRecoveryReviewDto,supportsAutoClosure=false) {
     const companyId=requireTenant(user);
     const payloadSummary=this.sanitize(input.payloadSummary);
     const identity=input.actionType==='sales.create'?payloadSummary.clientRequestId:
@@ -79,9 +115,10 @@ export class RecoveryReviewService {
       originalSessionId:input.originalSessionId??null,expectedAmount:input.expectedAmount??null,payloadSummary,
     })).digest('hex');
     const where={companyId,sourceUserId:user.id,actionType:input.actionType,operationId:input.operationId};
-    const reuse=(row:RecoveryReviewCase)=>{
+    const reuse=async(row:RecoveryReviewCase)=>{
       if(row.snapshotHash!==snapshotHash)throw new ConflictException('Ya existe una revisión de esta operación con datos diferentes. Conserva ambas evidencias y solicita revisión.');
-      return this.dto(row);
+      if(supportsAutoClosure)await this.markClosureCapability(user,row);
+      return this.confirmRegistered(user,row);
     };
     const existing=await this.prisma.recoveryReviewCase.findFirst({where});
     if(existing)return reuse(existing);
@@ -94,7 +131,7 @@ export class RecoveryReviewService {
           actorRole:String(user.role),kind:'SUBMITTED',caseVersion:created.version}});
         return created;
       });
-      return this.dto(row);
+      return reuse(row);
     }catch(error){
       if(error instanceof Prisma.PrismaClientKnownRequestError&&error.code==='P2002'){
         const winner=await this.prisma.recoveryReviewCase.findFirst({where});
@@ -103,6 +140,88 @@ export class RecoveryReviewService {
       throw error;
     }
   }
+  private async markClosureCapability(user:TenantUser,row:RecoveryReviewCase) {
+    if(row.actionType!=='sales.create'||row.sourceUserId!==user.id||row.companyId!==requireTenant(user))return;
+    const capable=await this.prisma.recoveryReviewEvent.findFirst({where:{companyId:row.companyId,caseId:row.id,
+      actorUserId:user.id,kind:'AUTO_CLOSE_CAPABLE'}});
+    if(!capable)await this.prisma.recoveryReviewEvent.create({data:{companyId:row.companyId,caseId:row.id,
+      actorUserId:user.id,actorRole:String(user.role),kind:'AUTO_CLOSE_CAPABLE',caseVersion:row.version}});
+  }
+  /** An online attempt can become an offline journal under the same financial
+   * identity. Do not replace its immutable original snapshot to inspect closure.
+   */
+  async reconcileRegistration(user:TenantUser,requestId:string,input:SubmitRecoveryReviewDto,supportsAutoClosure=false) {
+    const companyId=requireTenant(user);
+    if(input.actionType!=='sales.create'||input.operationId!==requestId||requestId!==requestId.trim()||!requestId||requestId.length>200){
+      throw new BadRequestException('La identidad original de la venta no es válida.');
+    }
+    const row=await this.prisma.recoveryReviewCase.findFirst({where:{companyId,sourceUserId:user.id,
+      actionType:'sales.create',operationId:requestId}});
+    if(!row)throw new NotFoundException('No encontramos la revisión original.');
+    if(typeof input.expectedAmount!=='number'||!Number.isFinite(input.expectedAmount)||row.expectedAmount===null||row.expectedAmount.minus(input.expectedAmount).abs().gt('0.005')||
+        (input.originalSessionId??null)!==row.originalSessionId){
+      throw new ConflictException('El importe o turno no coincide con la operación original. Se conserva para revisión.');
+    }
+    if(supportsAutoClosure)await this.markClosureCapability(user,row);
+    if(supportsAutoClosure&&process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED==='true'&&row.status==='RESOLVED_NOT_PERFORMED') {
+      // Old manual withdrawals predate the guard. Never manufacture a negative
+      // proof from their status alone: verify absence again under the shared lock.
+      return this.prisma.$transaction(async tx=>{
+        await lockSaleRegistration(tx,companyId,requestId);
+        const current=await tx.recoveryReviewCase.findFirst({where:{companyId,sourceUserId:user.id,id:row.id}});
+        if(!current)throw new NotFoundException('No encontramos la revisión original.');
+        if(current.status!=='RESOLVED_NOT_PERFORMED'||current.snapshotHash!==row.snapshotHash||
+            (await this.registered(current,tx)).exists)return this.dto(current);
+        return {...this.dto(current),registrationClosure:this.closureProof(current)};
+      },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
+    }
+    return this.confirmRegistered(user,row);
+  }
+  private async confirmRegistered(user:TenantUser,row:RecoveryReviewCase) {
+    if(RESOLVED.includes(row.status))return this.dto(row);
+    const found=await this.registered(row);
+    if(!found.exact||!found.id)return found.exists?this.dto(row):this.closeUnregistered(user,row);
+    try {
+      return await this.transition(user,row,'RESOLVED_REGISTERED','AUTO_REGISTERED_VERIFIED',undefined,undefined,found.id);
+    } catch(error) {
+      if(error instanceof ConflictException || (error instanceof Prisma.PrismaClientKnownRequestError && error.code==='P2034')) {
+        const latest=await this.prisma.recoveryReviewCase.findFirst({where:{id:row.id,...this.ownerWhere(user)}});
+        if(latest?.status==='RESOLVED_REGISTERED' && latest.snapshotHash===row.snapshotHash && latest.registeredEntityId===found.id)return this.dto(latest);
+      }
+      throw error;
+    }
+  }
+  private async closeUnregistered(user:TenantUser,row:RecoveryReviewCase) {
+    const eligible=(value:RecoveryReviewCase)=>process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED==='true'&&
+      value.actionType==='sales.create'&&value.status==='OPEN'&&
+      value.operationId.length>0&&value.operationId===value.operationId.trim()&&
+      value.expectedAmount!==null&&value.expectedAmount.gte(0)&&
+      value.createdAt instanceof Date&&Date.now()-value.createdAt.getTime()>=AUTO_CLOSE_AFTER_MS;
+    if(!eligible(row))return this.dto(row);
+    return this.prisma.$transaction(async tx=>{
+      await lockSaleRegistration(tx,row.companyId,row.operationId);
+      const current=await tx.recoveryReviewCase.findFirst({where:{...this.ownerWhere(user),id:row.id}});
+      if(!current)throw new NotFoundException('No encontramos la revisión solicitada.');
+      if(!eligible(current)||current.snapshotHash!==row.snapshotHash)return this.dto(current);
+      // A new administrator must not close an old cashier app's identity before
+      // that source app can consume the proof and advance its ticket revision.
+      const capable=await tx.recoveryReviewEvent.findFirst({where:{companyId:current.companyId,caseId:current.id,
+        actorUserId:current.sourceUserId,kind:'AUTO_CLOSE_CAPABLE'}});
+      if(!capable)return this.dto(current);
+      // Read after acquiring the same transaction lock used by POST /sales.
+      // This is proof of registration absence; it says nothing about bank/cash receipt.
+      if((await this.registered(current,tx)).exists)return this.dto(current);
+      const changed=await tx.recoveryReviewCase.updateMany({where:{id:current.id,companyId:current.companyId,
+        version:current.version,status:'OPEN'},data:{status:UNREGISTERED_REQUEST_STATUS,version:{increment:1}}});
+      if(changed.count!==1)throw new ConflictException('La revisión cambió durante el cierre automático.');
+      await tx.recoveryReviewEvent.create({data:{companyId:current.companyId,caseId:current.id,
+        actorUserId:user.id,actorRole:String(user.role),kind:'AUTO_UNREGISTERED_CLOSED',caseVersion:current.version+1,
+        note:'Identidad cerrada sin registro. No se afirma ausencia de pago externo ni se autoriza repetirlo.'}});
+      const closed=await tx.recoveryReviewCase.findFirst({where:{id:current.id,companyId:current.companyId}});
+      if(!closed)throw new NotFoundException('No encontramos la revisión actualizada.');
+      return this.dto(closed);
+    },{isolationLevel:Prisma.TransactionIsolationLevel.ReadCommitted});
+  }
   private async registered(row:RecoveryReviewCase,db:Prisma.TransactionClient|PrismaService=this.prisma) {
     const scope={companyId:row.companyId};
     const amount=row.expectedAmount;
@@ -110,7 +229,9 @@ export class RecoveryReviewService {
     const matches=(value:Prisma.Decimal|null|undefined)=>amount!==null&&value!=null&&value.minus(amount).abs().lte(0.005);
     if(row.actionType==='sales.create'){
       const sale=await db.sale.findFirst({where:{...scope,clientRequestId:row.operationId},select:{id:true,userId:true,totalSold:true,cashSessionId:true}});
-      return {exists:!!sale,id:sale?.id,exact:!!sale&&sale.userId===row.sourceUserId&&matches(sale.totalSold)&&
+      // A movement without its sale is contradictory evidence, never absence.
+      const movement=sale?null:await db.cashMovement.findFirst({where:{...scope,operationId:row.operationId},select:{id:true}});
+      return {exists:!!sale||!!movement,id:sale?.id,exact:!!sale&&sale.userId===row.sourceUserId&&matches(sale.totalSold)&&
         (!row.originalSessionId||sale.cashSessionId===row.originalSessionId)};
     }
     if(row.actionType==='cash.movement'){
@@ -131,7 +252,10 @@ export class RecoveryReviewService {
     const row=await this.get(user,id);
     if(RESOLVED.includes(row.status))return this.dto(row);
     const found=await this.registered(row);
-    if(!found.exact||!found.id)return {...this.dto(row),verification:found.exists?'MISMATCH':'NOT_FOUND'};
+    if(!found.exact||!found.id){
+      const result=found.exists?this.dto(row):await this.closeUnregistered(user,row);
+      return {...result,...(!RESOLVED.includes(result.status)?{verification:found.exists?'MISMATCH':'NOT_FOUND'}:{})};
+    }
     return this.transition(user,row,'RESOLVED_REGISTERED','REGISTERED_VERIFIED',undefined,undefined,found.id);
   }
   async decide(user:TenantUser,id:string,input:RecoveryDecisionDto) {
@@ -146,7 +270,13 @@ export class RecoveryReviewService {
       input.decision,input.note,input.evidenceReference);
   }
   private async transition(user:TenantUser,row:RecoveryReviewCase,status:string,kind:string,note?:string,evidenceReference?:string,registeredEntityId?:string) {
+    const withdrawSale=kind==='NOT_PERFORMED'&&row.actionType==='sales.create';
     return this.prisma.$transaction(async tx=>{
+      if(withdrawSale)await lockSaleRegistration(tx,row.companyId,row.operationId);
+      if(kind==='REGISTERED_VERIFIED'||kind==='AUTO_REGISTERED_VERIFIED'){
+        const found=await this.registered(row,tx);
+        if(!found.exact||found.id!==registeredEntityId)throw new ConflictException('El registro cambió durante la comprobación. Conserva la incidencia.');
+      }
       if(kind==='NOT_PERFORMED'&&(await this.registered(row,tx)).exists){
         throw new ConflictException('Se encontró un registro mientras revisabas la incidencia. Actualiza antes de decidir.');
       }
@@ -158,6 +288,6 @@ export class RecoveryReviewService {
       const updated=await tx.recoveryReviewCase.findFirst({where:{companyId:row.companyId,id:row.id}});
       if(!updated)throw new NotFoundException('No encontramos la revisión actualizada.');
       return this.dto(updated);
-    },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable});
+    },{isolationLevel:withdrawSale?Prisma.TransactionIsolationLevel.ReadCommitted:Prisma.TransactionIsolationLevel.Serializable});
   }
 }

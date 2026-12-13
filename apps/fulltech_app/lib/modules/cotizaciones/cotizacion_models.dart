@@ -1,8 +1,10 @@
 import 'dart:convert';
 
 import '../../core/models/product_model.dart';
+import '../../core/tax/product_tax_preview_calculator.dart';
 
 class CotizacionItem {
+  final bool manualUnitPriceOverride;
   final String? manualItemType;
   final String productId;
   final String? productSource;
@@ -18,6 +20,14 @@ class CotizacionItem {
   final double? profitSnapshot;
   final String taxTreatment;
   final double taxRate;
+
+  /// Null retains the legacy convention that zero means inherit.
+  final bool? taxRateInherited;
+  bool get inheritsTaxRate => taxRateInherited ?? taxRate == 0;
+  double? get effectiveTaxRate => inheritsTaxRate ? null : taxRate;
+
+  /// Empty means inherit company settings; NO_TAX is an explicit exemption.
+  /// Saved fiscal snapshots retain their original values independently.
   final String taxPriceMode;
   final double grossAmount;
   final double lineDiscountAmount;
@@ -33,6 +43,7 @@ class CotizacionItem {
   final int unitPrecisionSnapshot;
 
   const CotizacionItem({
+    this.manualUnitPriceOverride = false,
     this.manualItemType,
     required this.productId,
     this.productSource,
@@ -48,7 +59,8 @@ class CotizacionItem {
     this.profitSnapshot,
     this.taxTreatment = 'INHERIT',
     this.taxRate = 0,
-    this.taxPriceMode = 'NO_TAX',
+    this.taxRateInherited,
+    this.taxPriceMode = '',
     this.grossAmount = 0,
     this.lineDiscountAmount = 0,
     this.taxableBase = 0,
@@ -74,16 +86,20 @@ class CotizacionItem {
     return discount > 0 ? discount : 0;
   }
 
-  double get discountAmount => discountUnitAmount * qty;
+  double get discountAmount => ProductTaxPreviewCalculator.roundUnitPrice(
+    (ProductTaxPreviewCalculator.lineAmount(effectiveOriginalUnitPrice, qty) -
+      ProductTaxPreviewCalculator.lineAmount(unitPrice, qty)).clamp(0.0, double.infinity).toDouble());
 
-  double get total => lineTotalSnapshot ?? (unitPrice * qty);
+  double get total => lineTotalSnapshot ?? ProductTaxPreviewCalculator.lineAmount(unitPrice, qty);
 
   double? get tracedCostUnit => costUnit ?? externalCostUnit;
 
   double get subtotalCost =>
-      subtotalCostSnapshot ?? ((tracedCostUnit ?? 0) * qty);
+      subtotalCostSnapshot ?? ProductTaxPreviewCalculator.lineAmount(
+        ProductTaxPreviewCalculator.roundUnitPrice(tracedCostUnit ?? 0), qty);
 
   CotizacionItem copyWith({
+    bool? manualUnitPriceOverride,
     String? manualItemType,
     String? productId,
     String? productSource,
@@ -99,6 +115,7 @@ class CotizacionItem {
     double? profitSnapshot,
     String? taxTreatment,
     double? taxRate,
+    bool? taxRateInherited,
     String? taxPriceMode,
     double? grossAmount,
     double? lineDiscountAmount,
@@ -113,7 +130,15 @@ class CotizacionItem {
     String? unitSymbolSnapshot,
     int? unitPrecisionSnapshot,
   }) {
+    final priceOrQuantityChanged =
+        (unitPrice != null && unitPrice != this.unitPrice) ||
+        (qty != null && qty != this.qty);
+    final costChanged =
+        (costUnit != null && costUnit != this.costUnit) ||
+        (externalCostUnit != null && externalCostUnit != this.externalCostUnit);
     return CotizacionItem(
+      manualUnitPriceOverride:
+          manualUnitPriceOverride ?? this.manualUnitPriceOverride,
       manualItemType: manualItemType ?? this.manualItemType,
       productId: productId ?? this.productId,
       productSource: productSource ?? this.productSource,
@@ -125,17 +150,31 @@ class CotizacionItem {
       qty: qty ?? this.qty,
       costUnit: costUnit ?? this.costUnit,
       externalCostUnit: externalCostUnit ?? this.externalCostUnit,
-      subtotalCostSnapshot: subtotalCostSnapshot ?? this.subtotalCostSnapshot,
-      profitSnapshot: profitSnapshot ?? this.profitSnapshot,
+      subtotalCostSnapshot:
+          subtotalCostSnapshot ??
+          ((qty != null && qty != this.qty) || costChanged
+              ? null
+              : this.subtotalCostSnapshot),
+      profitSnapshot:
+          profitSnapshot ??
+          (priceOrQuantityChanged || costChanged ? null : this.profitSnapshot),
       taxTreatment: taxTreatment ?? this.taxTreatment,
       taxRate: taxRate ?? this.taxRate,
+      taxRateInherited: taxRateInherited ?? this.taxRateInherited,
       taxPriceMode: taxPriceMode ?? this.taxPriceMode,
-      grossAmount: grossAmount ?? this.grossAmount,
-      lineDiscountAmount: lineDiscountAmount ?? this.lineDiscountAmount,
-      taxableBase: taxableBase ?? this.taxableBase,
-      taxAmount: taxAmount ?? this.taxAmount,
-      exemptAmount: exemptAmount ?? this.exemptAmount,
-      lineTotalSnapshot: lineTotalSnapshot ?? this.lineTotalSnapshot,
+      grossAmount:
+          grossAmount ?? (priceOrQuantityChanged ? 0 : this.grossAmount),
+      lineDiscountAmount:
+          lineDiscountAmount ??
+          (priceOrQuantityChanged ? 0 : this.lineDiscountAmount),
+      taxableBase:
+          taxableBase ?? (priceOrQuantityChanged ? 0 : this.taxableBase),
+      taxAmount: taxAmount ?? (priceOrQuantityChanged ? 0 : this.taxAmount),
+      exemptAmount:
+          exemptAmount ?? (priceOrQuantityChanged ? 0 : this.exemptAmount),
+      lineTotalSnapshot:
+          lineTotalSnapshot ??
+          (priceOrQuantityChanged ? null : this.lineTotalSnapshot),
       taxIncluded: taxIncluded ?? this.taxIncluded,
       taxExempt: taxExempt ?? this.taxExempt,
       unitCodeSnapshot: unitCodeSnapshot ?? this.unitCodeSnapshot,
@@ -147,6 +186,7 @@ class CotizacionItem {
   }
 
   Map<String, dynamic> toMap() => {
+    if (manualUnitPriceOverride) 'manualUnitPriceOverride': true,
     if (manualItemType != null) 'manualItemType': manualItemType,
     'productId': productId,
     'productSource': productSource,
@@ -162,6 +202,7 @@ class CotizacionItem {
     'profitSnapshot': profitSnapshot,
     'taxTreatment': taxTreatment,
     'taxRate': taxRate,
+    if (taxRateInherited != null) 'taxRateInherited': taxRateInherited,
     'taxPriceMode': taxPriceMode,
     'grossAmount': grossAmount,
     'lineDiscountAmount': lineDiscountAmount,
@@ -178,6 +219,7 @@ class CotizacionItem {
   };
 
   Map<String, dynamic> toCreateDto() => {
+    if (manualUnitPriceOverride) 'manualUnitPriceOverride': true,
     if (_isUuid(productId)) 'productId': productId,
     if (productSource != null && productSource!.trim().isNotEmpty)
       'productSource': productSource,
@@ -193,7 +235,7 @@ class CotizacionItem {
     if ((costUnit ?? externalCostUnit) != null)
       'costUnitSnapshot': costUnit ?? externalCostUnit,
     if (taxTreatment.trim().isNotEmpty) 'taxTreatment': taxTreatment,
-    if (taxRate > 0) 'taxRate': taxRate,
+    if (!inheritsTaxRate) 'taxRate': taxRate,
     if (taxPriceMode.trim().isNotEmpty) 'taxPriceMode': taxPriceMode,
   };
 
@@ -217,6 +259,7 @@ class CotizacionItem {
 
   factory CotizacionItem.fromMap(Map<String, dynamic> map) {
     return CotizacionItem(
+      manualUnitPriceOverride: map['manualUnitPriceOverride'] == true,
       manualItemType: map['manualItemType'] as String?,
       productId: (map['productId'] ?? '').toString(),
       productSource: map['productSource']?.toString(),
@@ -232,7 +275,10 @@ class CotizacionItem {
       profitSnapshot: (map['profitSnapshot'] as num?)?.toDouble(),
       taxTreatment: (map['taxTreatment'] ?? 'INHERIT').toString(),
       taxRate: (map['taxRate'] as num?)?.toDouble() ?? 0,
-      taxPriceMode: (map['taxPriceMode'] ?? 'NO_TAX').toString(),
+      taxRateInherited: map['taxRateInherited'] is bool
+          ? map['taxRateInherited'] as bool
+          : null,
+      taxPriceMode: (map['taxPriceMode'] ?? '').toString(),
       grossAmount: (map['grossAmount'] as num?)?.toDouble() ?? 0,
       lineDiscountAmount: (map['lineDiscountAmount'] as num?)?.toDouble() ?? 0,
       taxableBase: (map['taxableBase'] as num?)?.toDouble() ?? 0,
@@ -271,6 +317,12 @@ class CotizacionItem {
         map['originalUnitPriceSnapshot'] ?? map['originalUnitPrice'];
     final isExternalItem = !_isUuid((map['productId'] ?? '').toString());
     return CotizacionItem(
+      manualUnitPriceOverride:
+          map['manualUnitPriceOverride'] == true ||
+          (map['appliedPricingSnapshot'] is Map &&
+              (map['appliedPricingSnapshot']
+                      as Map)['manualUnitPriceOverride'] ==
+                  true),
       productId: (map['productId'] ?? '').toString(),
       productSource: (map['productSource'] ?? map['product_source'])
           ?.toString(),
@@ -298,7 +350,8 @@ class CotizacionItem {
       profitSnapshot: map['profit'] == null ? null : _asDouble(map['profit']),
       taxTreatment: (map['taxTreatment'] ?? 'INHERIT').toString(),
       taxRate: _asDouble(map['taxRate']),
-      taxPriceMode: (map['taxPriceMode'] ?? 'NO_TAX').toString(),
+      taxRateInherited: map['taxRate'] == null,
+      taxPriceMode: (map['taxPriceMode'] ?? '').toString(),
       grossAmount: _asDouble(map['grossAmount']),
       lineDiscountAmount: _asDouble(map['lineDiscountAmount']),
       taxableBase: _asDouble(map['taxableBase']),

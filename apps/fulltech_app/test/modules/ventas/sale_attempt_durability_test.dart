@@ -9,6 +9,7 @@ import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
 import 'package:daleventa_pos/core/offline/offline_emergency_policy.dart';
 import 'package:daleventa_pos/core/offline/sale_attempt_audit.dart';
+import 'package:daleventa_pos/core/offline/pos_sale_identity.dart';
 import 'package:daleventa_pos/core/usage/client_telemetry_headers.dart';
 import 'package:daleventa_pos/core/offline/sync_queue_service.dart';
 import 'package:daleventa_pos/features/ecf/data/ecf_connection_guard.dart';
@@ -194,6 +195,7 @@ void main() {
     'ECF_LINE_CLASSIFICATION_UNCONFIRMED': 409,
     'ECF_SALE_NOT_READY': 409,
     'ECF_EMISSION_CONTRACT_BLOCKED': 409,
+    'ECF_SALE_TOTALS_MISMATCH': 409,
     'ECF_SEQUENCE_EXPIRY_MISMATCH': 400,
     'INSUFFICIENT_WAREHOUSE_STOCK': 409,
     'CASH_SESSION_STALE': 409,
@@ -238,7 +240,10 @@ void main() {
         expectedTotalSold: 23300, items: const [SaleDraftItem(name: 'Sistema de cámaras',
           imageUrl: null, isExternal: true, manualItemType: 'PRODUCT', qty: 1,
           priceSoldUnit: 23300, costUnitSnapshot: 0)]);
-      await expectLater(submit(), throwsA(isA<ApiException>()));
+      await expectLater(submit(), throwsA(failure.key == 'ECF_SALE_TOTALS_MISMATCH'
+          ? isA<ApiException>().having((error) => error.message, 'guidance',
+              'No se registró la venta. Revisa el descuento y los importes antes de volver a cobrar.')
+          : isA<ApiException>()));
       expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
       expect(await store.listOfflineSales(companyId: 'company-a', userId: 'user-a'), isEmpty);
       expect(queue.state.conflictCount, 0, reason: 'A confirmed rejection must immediately clear the visible recovery count');
@@ -345,7 +350,9 @@ void main() {
       dio.close(force:true);
     });
   }
-  for (final code in ['POS_TICKET_ALREADY_SETTLED', 'POS_TICKET_ID_REQUIRED']) {
+  for (final code in ['POS_TICKET_ALREADY_SETTLED', 'POS_TICKET_ID_REQUIRED',
+    'ECF_LINE_AMOUNT_NOT_REPRESENTABLE',
+    'ECF_QUANTITY_PRECISION_UNSUPPORTED', 'SALE_UNIT_PRICE_PRECISION_UNSUPPORTED', 'SALE_TOTAL_MISMATCH']) {
     test('$code retains rejection evidence without leaving a ghost online charge', () async {
       final dio = Dio()..httpClientAdapter = _Adapter((request) async {
         if (request.path != '/sales') {
@@ -371,6 +378,44 @@ void main() {
       dio.close(force: true);
     });
   }
+
+  for (final voucher in ['E31', 'E32']) {
+    test('$voucher rejects three quantity decimals before durable reservation or HTTP', () async {
+      var requests = 0;
+      final dio = Dio()..httpClientAdapter = _Adapter((request) async {
+        requests++;
+        throw StateError('No HTTP expected');
+      });
+      final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+        originCashSessionIdResolver: () async => 'turn-a', durableSaleAttemptsForTesting: true);
+      await expectLater(repo.createSale(clientTicketId: 'quantity-$voucher',
+        fiscalVoucherType: voucher, items: const [SaleDraftItem(
+          productId: 'product-a', name: 'Fixture', imageUrl: null,
+          isExternal: false, qty: 1.234, priceSoldUnit: 100, costUnitSnapshot: 40,
+          unitPrecisionSnapshot: 3,
+        )]), throwsA(isA<ApiException>().having((e) => e.message, 'message', contains('dos decimales'))));
+      expect(requests, 0);
+      expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      expect(await store.listPendingActions(companyId: 'company-a', userId: 'user-a'), isEmpty);
+      dio.close(force: true);
+    });
+  }
+
+  test('PIN-only manual price cannot create an offline sale or persist its authorization', () async {
+    final dio = Dio()..httpClientAdapter = _Adapter((request) async {
+      throw DioException(requestOptions: request, type: DioExceptionType.connectionError);
+    });
+    final repo = VentasRepository(dio, queue, WarehouseRepository(dio),
+      originCashSessionIdResolver: () async => 'turn-a', durableSaleAttemptsForTesting: true);
+    await expectLater(repo.createSale(clientTicketId: 'manual-price-offline',
+      items: const [SaleDraftItem(productId: 'product-a', name: 'Fixture', imageUrl: null,
+        isExternal: false, qty: 1, priceSoldUnit: 70, costUnitSnapshot: 40,
+        manualUnitPriceOverride: true)]), throwsA(isA<ApiException>().having((e) => e.message, 'message', contains('PIN requiere conexión'))));
+    expect(await store.listUnresolvedSaleAttempts(companyId: 'company-a', userId: 'user-a'), isEmpty);
+    expect(await store.listOfflineSales(companyId: 'company-a', userId: 'user-a'), isEmpty);
+    expect(await store.listPendingActions(companyId: 'company-a', userId: 'user-a'), isEmpty);
+    dio.close(force: true);
+  });
 
   test('a recent uncertain sale does not stop a different new sale', () async {
     var posts = 0;
@@ -441,6 +486,85 @@ void main() {
     expect(retained.createdAt,original.createdAt);
     dio.close(force:true);
   });
+
+  for(final result in ['closed','withdrawn','open','invalid-proof','unavailable','foreign','registered']) {
+    test('checkout reconciles its original ticket before continuing: $result',()async{
+      var salesPosts=0,reviewPosts=0;
+      final saleBodies=<Map<String,dynamic>>[];
+      final dio=Dio()..httpClientAdapter=_Adapter((request)async{
+        if(request.path=='/health') {
+          return ResponseBody.fromString('{"status":"ok"}',200,
+            headers:{Headers.contentTypeHeader:['application/json']});
+        }
+        if(request.path=='/recovery/reviews') {
+          reviewPosts++;
+          expect(request.receiveTimeout,const Duration(seconds:5));
+          expect(request.extra['disableRetry'],isTrue);
+          if(result=='unavailable')throw DioException(requestOptions:request,type:DioExceptionType.receiveTimeout);
+          final original=Map<String,dynamic>.from(request.data as Map);
+          expect(original['operationId'],saleBodies.first['clientRequestId']);
+          final status=result=='closed'||result=='invalid-proof'||result=='foreign'
+            ?'RESOLVED_UNREGISTERED':result=='withdrawn'?'RESOLVED_NOT_PERFORMED':
+              result=='registered'?'RESOLVED_REGISTERED':'OPEN';
+          return ResponseBody.fromString(jsonEncode({...original,'id':'review-a','version':2,
+            'companyId':'company-a','sourceUserId':result=='foreign'?'other-user':'user-a',
+            'status':status,'registeredEntityId':result=='registered'?'existing-sale':null,
+            'financiallyConfirmed':result=='registered','retryFinancialOperation':false,
+            'registrationClosure':{'mechanism':'sale-request-closure-v1','companyId':'company-a',
+              'sourceUserId':'user-a','clientRequestId':result=='invalid-proof'?'wrong-request':original['operationId'],
+              'expectedTotalSold':400,'closedAt':DateTime.now().toUtc().toIso8601String(),
+              'lateSubmissionBlocked':true}}),200,headers:{Headers.contentTypeHeader:['application/json']});
+        }
+        if(request.path!='/sales') {
+          return ResponseBody.fromString('[]',200,
+            headers:{Headers.contentTypeHeader:['application/json']});
+        }
+        salesPosts++;
+        saleBodies.add(Map<String,dynamic>.from(request.data as Map));
+        if(salesPosts==1)throw DioException(requestOptions:request,type:DioExceptionType.receiveTimeout);
+        return ResponseBody.fromString(jsonEncode({'id':'fresh-sale','userId':'user-a',
+          'clientRequestId':saleBodies.last['clientRequestId'],'fiscalVoucherType':'E31',
+          'totalSold':400,'totalCost':160,'totalProfit':240,'commissionAmount':0,
+          'paymentMethod':'transfer','items':[]}),201,headers:{Headers.contentTypeHeader:['application/json']});
+      });
+      final repo=VentasRepository(dio,queue,WarehouseRepository(dio),
+        originCashSessionIdResolver:()async=>'turn-a',durableSaleAttemptsForTesting:true);
+      Future<SaleModel?> ticket(String id)=>repo.createSale(clientTicketId:id,
+        fiscalVoucherType:'E31',fiscalCustomerTaxId:'101000001',fiscalCustomerName:'Fixture',
+        paymentMethod:'transfer',paymentTransferAmount:400,expectedTotalSold:400,
+        globalDiscountAmount:0,items:const [SaleDraftItem(productId:'product-a',name:'Fixture',
+          imageUrl:null,isExternal:false,qty:4,priceSoldUnit:100,costUnitSnapshot:40)]);
+      await expectLater(ticket('continuity-ticket'),throwsA(anything));
+      expect(reviewPosts,0);
+      final original=(await store.listUnresolvedSaleAttempts(companyId:'company-a',userId:'user-a')).single;
+      await store.closeForTesting();
+      if(result=='closed'||result=='withdrawn') {
+        expect((await ticket('continuity-ticket'))?.id,'fresh-sale');
+        expect(salesPosts,2);
+        expect(saleBodies.last['clientRequestId'],isNot(saleBodies.first['clientRequestId']));
+        expect(saleBodies.last['clientRequestId'],posSaleRequestId(companyId:'company-a',
+          userId:'user-a',deviceId:original.payload['deviceFingerprint'] as String,
+          ticketId:'continuity-ticket',attemptRevision:1));
+        for(final key in ['posTicketId','items','expectedTotalSold','fiscalVoucherType',
+          'fiscalCustomerTaxId','fiscalCustomerName','paymentMethod','paymentTransferAmount']) {
+          expect(saleBodies.last[key],saleBodies.first[key],reason:key);
+        }
+        expect(await store.listUnresolvedSaleAttempts(companyId:'company-a',userId:'user-a'),isEmpty);
+      } else {
+        await expectLater(ticket('continuity-ticket'),throwsA(anything));
+        expect(salesPosts,1,reason:'Uncertainty must never create another financial identity');
+      }
+      expect(reviewPosts,1);
+      final retained=(await store.listPendingActions(companyId:'company-a',userId:'user-a',limit:null))
+        .singleWhere((row)=>row.id==original.id);
+      expect(retained.idempotencyKey,original.idempotencyKey);
+      expect(retained.payload['items'],original.payload['items']);
+      expect(retained.createdAt,original.createdAt);
+      expect((await ticket('another-independent-ticket'))?.id,'fresh-sale');
+      expect(reviewPosts,1,reason:'Other tickets do not need to check the old incident');
+      dio.close(force:true);
+    });
+  }
 }
 
 class _Adapter implements HttpClientAdapter {

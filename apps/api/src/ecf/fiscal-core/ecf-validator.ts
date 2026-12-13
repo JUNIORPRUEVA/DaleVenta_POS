@@ -6,6 +6,14 @@ import {
 } from "./ecf-fiscal-document";
 import { Prisma } from "@prisma/client";
 import { dec, isSameMoney, money, sumMoney } from "./ecf-money";
+import { declaredEcfTaxes } from "./ecf-tax-summary";
+
+export class EcfDocumentValidationError extends Error {
+  constructor(readonly errors: EcfValidationError[]) {
+    super(`Documento e-CF inválido: ${errors.map(error => error.code).join(", ")}`);
+    this.name = "EcfDocumentValidationError";
+  }
+}
 
 const RNC_OR_CEDULA = /^\d{9,11}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -157,6 +165,10 @@ function validateLines(lines: EcfLine[], add: (error: EcfValidationError) => voi
         message: "La cantidad debe ser mayor que cero.",
       });
     }
+    if (!dec(line.quantity).eq(dec(line.quantity).toDecimalPlaces(2))) {
+      add({ code: "ECF_QUANTITY_PRECISION_UNSUPPORTED", field: `${prefix}.quantity`,
+        category: "STRUCTURE", message: "La cantidad fiscal admite hasta dos decimales; no se redondea automáticamente." });
+    }
     if (money(line.unitPrice).lt(0)) {
       add({
         code: "ECF_LINE_UNIT_PRICE_INVALID",
@@ -205,9 +217,25 @@ function validateTotals(
     document.lines.map((line, index) => (line.taxCategory === "EXEMPT" ? lineNet[index] : 0)),
   );
   const discountAmount = sumMoney(document.lines.map((line) => line.discountAmount ?? 0));
-  const itbisAmount = sumMoney(
-    document.lines.map((line, index) => money(lineNet[index].mul(line.taxRate))),
-  );
+  // DGII totals are rounded on the aggregate taxable base for each rate,
+  // not on each item's tax independently.
+  const taxGroups = new Map<string, { base: Prisma.Decimal; rate: Prisma.Decimal }>();
+  document.lines.forEach((line, index) => {
+    if (line.taxCategory === "EXEMPT" || line.taxCategory === "NON_BILLABLE") return;
+    const rate = dec(line.taxRate);
+    const key = `${line.taxCategory}:${rate.toString()}`;
+    const group = taxGroups.get(key) ?? { base: dec(0), rate };
+    group.base = group.base.plus(lineNet[index]);
+    taxGroups.set(key, group);
+  });
+  let itbisAmount = sumMoney([...taxGroups.values()].map(group => money(group.base.mul(group.rate))));
+  try {
+    const declared = declaredEcfTaxes(document);
+    itbisAmount = sumMoney([...declared.values()].map(group => group.tax));
+  } catch {
+    add({ code: "ECF_TOTAL_ITBIS_MISMATCH", field: "totals.itbisAmount", category: "MONEY_CONSISTENCY",
+      message: "El ITBIS guardado no concuerda con las partidas y sus tasas." });
+  }
   const total = money(subtotal.plus(itbisAmount));
   const checks: Array<[keyof EcfFiscalDocument["totals"], Prisma.Decimal, string]> = [
     ["subtotal", subtotal, "ECF_TOTAL_SUBTOTAL_MISMATCH"],

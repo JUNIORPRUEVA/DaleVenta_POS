@@ -33,6 +33,23 @@ class _Repository extends RecoveryReviewRepository {
   String? note;
   Completer<void>? pending;
   @override
+  Future<({int checked, int confirmed, int closed, int kept})> verifyAll(
+    List<Map<String,dynamic>> rows, {
+    required Future<bool> Function() isCurrentOwner,
+    bool Function()? cancelled,
+    void Function(int,int)? progress,
+  }) async {
+    expect(await isCurrentOwner(),isTrue);
+    for(final row in rows) {
+      expect(row['companyId'],'company');
+      checks++;
+      progress?.call(checks,rows.length);
+      await pending?.future;
+      if(cancelled?.call()==true)break;
+    }
+    return (checked:checks,confirmed:checks,closed:0,kept:rows.length-checks);
+  }
+  @override
   Future<void> verify(String id) async {
     expect(id, 'review-1');
     checks++;
@@ -87,6 +104,21 @@ void main() {
     await mount(tester, _Repository(), rows: []);
     expect(find.text('Por comprobar'), findsNothing);
     expect(find.byType(OutlinedButton), findsNothing);
+  });
+  testWidgets('ninety company reviews are grouped and a single button verifies the snapshot', (tester) async {
+    final repository=_Repository()..pending=Completer<void>();
+    final rows=List.generate(90,(i)=><String,dynamic>{...row,'id':'review-$i','companyId':'company'});
+    await mount(tester,repository,rows:rows);
+    expect(find.text('Operaciones por comprobar (90)'),findsOneWidget);
+    await tester.tap(find.text('Verificar y confirmar todos'));
+    await tester.pump();
+    expect(repository.checks,1);
+    expect(find.text('Detener'),findsOneWidget);
+    repository.pending!.complete();
+    await tester.pumpAndSettle();
+    expect(repository.checks,90);
+    expect(find.textContaining('90 registros confirmados'),findsOneWidget);
+    expect(tester.takeException(),isNull);
   });
   testWidgets('published own sale is not duplicated while another user case remains visible', (tester) async {
     final own = {...row, 'sourceUserId': 'owner', 'sourceActionId': 'local-sale'};

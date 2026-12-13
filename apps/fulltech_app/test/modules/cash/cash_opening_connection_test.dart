@@ -4,6 +4,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:daleventa_pos/core/auth/token_storage.dart';
+import 'package:daleventa_pos/core/auth/auth_repository.dart';
+import 'package:daleventa_pos/core/auth/operation_scope.dart';
+import 'package:daleventa_pos/core/offline/recovery_review_repository.dart';
+import 'package:daleventa_pos/core/offline/recovery_review_publisher.dart';
+import 'package:daleventa_pos/core/offline/sale_attempt_reconciliation_providers.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:daleventa_pos/core/cache/local_json_cache.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 import 'package:daleventa_pos/core/offline/offline_emergency_policy.dart';
 import 'package:daleventa_pos/core/offline/offline_store.dart';
@@ -32,6 +39,11 @@ void main() {
   late bool offline, timeoutAfterPost;
   late int healthStatus, postStatus;
   late String healthResult;
+  Map<String, dynamic>? openingProof;
+  int recoveryReads = 0;
+  int proofStatus = 200;
+  final recoveryIds = <String>[];
+  Future<void> Function()? beforeProof;
   late List<RequestOptions> reads, posts;
   late String activeCompany, activeUser;
   DioExceptionType? healthException;
@@ -105,9 +117,28 @@ void main() {
     healthEntered = null;
     healthException = null;
     postException = null;
+    openingProof = null;
+    recoveryReads = 0;
+    proofStatus = 200;
+    recoveryIds.clear();
+    beforeProof = null;
     dio = Dio(BaseOptions(baseUrl: 'http://127.0.0.1:46559'))
       ..httpClientAdapter = _Adapter((request) async {
         if (request.method == 'GET') {
+          if (request.path.startsWith('/cash/opening-attempts/')) {
+            recoveryReads++;
+            final id = request.path.split('/').last;
+            recoveryIds.add(id);
+            await beforeProof?.call();
+            return _json({
+              'clientSessionId': id,
+              'companyId': activeCompany,
+              'userId': activeUser,
+              'status': 'UNKNOWN',
+              'matchesExpected': false,
+              ...?openingProof,
+            }, proofStatus);
+          }
           expect(request.path, '/health');
           expect(request.extra['disableRetry'], isTrue);
           expect(request.extra['disableOfflineCache'], isTrue);
@@ -196,6 +227,169 @@ void main() {
         expect(body.containsKey('deviceFingerprint'), isFalse);
         expect(await actions(), isEmpty);
         expect(repository.lastStateFromCache, isFalse);
+      },
+    );
+  }
+
+  Future<PendingSyncAction> uncertainOpening() async {
+    timeoutAfterPost = true;
+    await expectLater(
+      repository.openSession(openingAmount: 7),
+      throwsException,
+    );
+    timeoutAfterPost = false;
+    await store.closeForTesting();
+    repository = buildRepository();
+    return (await actions()).single;
+  }
+
+  Map<String, dynamic> confirmedOpening(
+    PendingSyncAction action, {
+    bool closed = false,
+  }) {
+    final id = action.payload['clientSessionId'];
+    return {
+      'status': closed ? 'CONFIRMED_CLOSED' : 'CONFIRMED_OPEN',
+      'matchesExpected': true,
+      'openingAmount': 7,
+      if (closed) 'closedAt': DateTime.now().toUtc().toIso8601String(),
+      'session': {
+        'shiftId': id,
+        'userId': activeUser,
+        'status': closed ? 'CLOSED' : 'OPEN',
+        'openedAt': DateTime.now().toUtc().toIso8601String(),
+        'businessDate': '2026-12-12',
+      },
+    };
+  }
+
+  test(
+    'closed original opening is archived and allows a genuinely new opening after restart',
+    () async {
+      final original = await uncertainOpening();
+      openingProof = confirmedOpening(original, closed: true);
+      final opened = await repository.openSession(openingAmount: 12);
+      expect(opened.shiftId, isNot(original.payload['clientSessionId']));
+      expect(posts, hasLength(2));
+      expect((posts.last.data as Map)['openingAmount'], 12);
+      final archived = (await actions()).single;
+      expect(archived.id, original.id);
+      expect(archived.status, 'review_resolved');
+      expect(archived.payload['openingReconciliation'], isA<Map>());
+    },
+  );
+  test('confirmed original open is recovered without another POST', () async {
+    final original = await uncertainOpening();
+    openingProof = confirmedOpening(original);
+    final opened = await repository.openSession(openingAmount: 999);
+    expect(opened.shiftId, original.payload['clientSessionId']);
+    expect(posts, hasLength(1));
+    expect((await actions()).single.status, 'review_resolved');
+  });
+  test('absent opening retries only its original UUID and amount', () async {
+    final original = await uncertainOpening();
+    openingProof = {
+      'status': 'NOT_FOUND',
+      'matchesExpected': false,
+      'currentSession': null,
+    };
+    final opened = await repository.openSession(openingAmount: 999);
+    expect(opened.shiftId, original.payload['clientSessionId']);
+    expect(posts, hasLength(2));
+    expect((posts.last.data as Map)['openingAmount'], 7);
+    expect((posts.last.data as Map).containsKey('offlineOpenPermit'), isFalse);
+    expect((await actions()).single.status, 'review_resolved');
+  });
+  test(
+    'unknown original remains durable and background checks have a cooldown',
+    () async {
+      final original = await uncertainOpening();
+      await repository.reconcilePendingOpenings();
+      await repository.reconcilePendingOpenings();
+      expect(recoveryReads, 1);
+      expect((await actions()).single.payload, original.payload);
+      expect(posts, hasLength(1));
+    },
+  );
+  test('many uncertain openings cannot starve later identities on successive passes', () async {
+    final original=await uncertainOpening();
+    for(var i=1;i<=24;i++) {
+      final id='00000000-0000-4000-8000-${i.toString().padLeft(12,'0')}';
+      await store.putPendingAction(PendingSyncAction.fromMap({...original.toMap(),'id':'cash.open:$id',
+        'idempotencyKey':'cash.open:$id','entityId':id,'operationFingerprint':'opening-$i',
+        'payload':{...original.payload,'clientSessionId':id}}),requireDatabase:true);
+    }
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    expect(recoveryIds.toSet(),hasLength(25));
+    expect(posts,hasLength(1));
+  });
+  test('server rate limit is respected even when opening is pressed again', () async {
+    await uncertainOpening();proofStatus=429;
+    await repository.reconcilePendingOpenings();
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    await repository.reconcilePendingOpenings();
+    expect(recoveryReads,1);expect(posts,hasLength(1));
+  });
+  test('a newer journal entry cannot be overwritten by delayed opening proof', () async {
+    final original=await uncertainOpening();openingProof=confirmedOpening(original);
+    beforeProof=()async {
+      await store.updatePendingAction(original.copyWith(payload:{...original.payload,'newEvidence':true}));
+    };
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    expect((await actions()).single.payload['newEvidence'],isTrue);
+    expect((await actions()).single.status,'requires_action');expect(posts,hasLength(1));
+  });
+  test('manual recovery of an offline opening preserves its signed original receipt', () async {
+    await grant();offline=true;
+    await repository.openSession(openingAmount:7);await waitForQueue();
+    final original=(await actions()).single;
+    await store.updatePendingAction(original.copyWith(status:'requires_action',permanent:true));
+    offline=false;openingProof={'status':'NOT_FOUND','matchesExpected':false,'currentSession':null};
+    await repository.openSession(openingAmount:999);
+    final body=posts.single.data as Map;
+    for(final key in ['clientSessionId','openingAmount','openedAt','offlineOpenPermit','deviceFingerprint']) {
+      expect(body[key],original.payload[key],reason:key);
+    }
+    expect((await actions()).single.status,'review_resolved');
+  });
+  test('a closed original adopts the verified current shift without an extra POST', () async {
+    final original=await uncertainOpening();
+    const currentId='99999999-9999-4999-8999-999999999999';
+    openingProof={...confirmedOpening(original,closed:true),
+      'currentSession':{'shiftId':currentId,'userId':activeUser,'status':'OPEN','openingAmount':25,
+        'openedAt':DateTime.now().toUtc().toIso8601String(),'businessDate':'2026-12-12'}};
+    final result=await repository.openSession(openingAmount:999);
+    expect(result.shiftId,currentId);expect(posts,hasLength(1));
+    expect((await actions()).single.status,'review_resolved');
+    expect((await LocalJsonCache().readMap('cash.active.session'))?['openingAmount'],25);
+  });
+  test('background opening confirmation cannot erase a pending-close barrier', () async {
+    final original=await uncertainOpening();openingProof=confirmedOpening(original);
+    final cache=LocalJsonCache();
+    await cache.writeMap('cash.active.session',{'pendingClose':true,'activeSession':openingProof!['session']});
+    await repository.reconcilePendingOpenings();
+    expect((await cache.readMap('cash.active.session'))?['pendingClose'],isTrue);
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    expect(posts,hasLength(1));
+  });
+  for (final mismatch in ['amount', 'user', 'company']) {
+    test(
+      'recovery rejects $mismatch discrepancy without another opening',
+      () async {
+        final original = await uncertainOpening();
+        openingProof = {
+          ...confirmedOpening(original),
+          if (mismatch == 'amount') 'openingAmount': 8,
+          if (mismatch == 'user') 'userId': 'another-user',
+          if (mismatch == 'company') 'companyId': 'another-company',
+        };
+        await expectLater(
+          repository.openSession(openingAmount: 7),
+          throwsException,
+        );
+        expect((await actions()).single.payload, original.payload);
+        expect(posts, hasLength(1));
       },
     );
   }
@@ -473,6 +667,30 @@ void main() {
             await request.response.close();
             return;
           }
+          if (request.method == 'GET' &&
+              request.uri.path.startsWith('/cash/opening-attempts/')) {
+            final original = originalBodies.single;
+            request.response.headers.contentType = ContentType.json;
+            request.response.write(
+              jsonEncode({
+                'clientSessionId': original['clientSessionId'],
+                'companyId': company,
+                'userId': user,
+                'status': 'CONFIRMED_OPEN',
+                'matchesExpected': true,
+                'openingAmount': 7,
+                'session': {
+                  'shiftId': original['clientSessionId'],
+                  'userId': user,
+                  'status': 'OPEN',
+                  'openedAt': DateTime.now().toUtc().toIso8601String(),
+                  'businessDate': '2026-12-12',
+                },
+              }),
+            );
+            await request.response.close();
+            return;
+          }
           expect(request.method, 'POST');
           expect(request.uri.path, '/cash/sessions/open');
           final body =
@@ -531,10 +749,9 @@ void main() {
             originalBodies.single['clientSessionId'],
           );
           repository = buildRepository();
-          await expectLater(
-            repository.openSession(openingAmount: 7),
-            throwsException,
-          );
+          final recovered = await repository.openSession(openingAmount: 7);
+          expect(recovered.shiftId, saved.payload['clientSessionId']);
+          expect((await actions()).single.status, 'review_resolved');
           repository.registerSyncHandlers();
           await queue.processPending();
         } else {
@@ -584,6 +801,167 @@ void main() {
       expect(saved.payload['clientSessionId'], result.shiftId);
     },
   );
+  test('existing turn from another device is freshly verified without another unresolved opening', () async {
+    const existing='99999999-9999-4999-8999-999999999999';
+    var financialPosts=0;
+    dio.httpClientAdapter=_Adapter((request) async {
+      if(request.path=='/health') return _json({'status':'ok'},200);
+      final current={'userId':user,'shiftId':existing,'status':'OPEN','openingAmount':25,
+        'openedAt':DateTime.now().toUtc().toIso8601String(),'businessDate':'2026-12-12'};
+      if(request.method=='GET') {
+        return _json({'clientSessionId':request.path.split('/').last,'companyId':company,'userId':user,
+          'status':'NOT_FOUND','matchesExpected':false,'currentSession':current},200);
+      }
+      financialPosts++;
+      return _json(current,201);
+    });
+    final result=await repository.openSession(openingAmount:7);
+    expect(result.shiftId,existing);expect(result.userId,user);
+    final pending=await actions();
+    expect(pending.where((a)=>a.status!='review_resolved'),isEmpty);
+    expect(pending.single.payload['openingReconciliation'],containsPair('created',false));
+    expect((await LocalJsonCache().readMap('cash.active.session'))?['openingAmount'],25);
+    expect(financialPosts,1);
+  });
+
+  test('an opening in flight cannot be published as a recovery case', () async {
+    healthEntered=Completer<void>();healthGate=Completer<void>();
+    final open=repository.openSession(openingAmount:7);
+    await healthEntered!.future;
+    expect(CashRepository.openingInProgressFor(company,user),isTrue);
+    final sent=<String>[];
+    final now=DateTime.now().toUtc();
+    final publisher=RecoveryReviewPublisher(owner:()async=>OperationScope(company,user),
+      list:(_)async=>[PendingSyncAction(id:'cash.open:foreground',type:'cash.open',scope:'cash',companyId:company,userId:user,
+        payload:{'clientSessionId':'foreground','openingAmount':7},status:'requires_action',permanent:true,attempts:0,createdAt:now,updatedAt:now)],
+      submit:(a)async{sent.add(a.id);});
+    await publisher.runOnce();expect(sent,isEmpty);
+    healthGate!.complete();await open;
+    expect(CashRepository.openingInProgressFor(company,user),isFalse);
+    await publisher.runOnce();expect(sent,['cash.open:foreground']);
+  });
+
+  for(final fault in ['company','user','identity','amount','multiple-open','lookup-403']) {
+    test('existing turn is never adopted with contradictory $fault evidence', () async {
+      const existing='99999999-9999-4999-8999-999999999999';
+      var postsSent=0;
+      final current={'userId':user,'shiftId':existing,'status':'OPEN','openingAmount':25,
+        'openedAt':DateTime.now().toUtc().toIso8601String(),'businessDate':'2026-12-12'};
+      dio.httpClientAdapter=_Adapter((request)async {
+        if(request.path=='/health')return _json({'status':'ok'},200);
+        if(request.method=='POST'){postsSent++;return _json(current,201);}
+        return _json({'clientSessionId':request.path.split('/').last,
+          'companyId':fault=='company'?'another-company':company,'userId':fault=='user'?'another-user':user,
+          'status':fault=='multiple-open'?'REQUIRES_REVIEW':'NOT_FOUND','matchesExpected':false,
+          'currentSession':{...current,if(fault=='identity')'shiftId':'another-session',if(fault=='amount')'openingAmount':26}},
+          fault=='lookup-403'?403:200);
+      });
+      await expectLater(repository.openSession(openingAmount:7),throwsException);
+      expect(postsSent,1);expect((await actions()).single.status,'requires_action');
+      expect((await LocalJsonCache().readMap('cash.active.session'))?['activeSession'],isNull);
+    });
+  }
+
+  test('failed opening releases the foreground publication guard', ()async {
+    healthStatus=403;
+    await expectLater(repository.openSession(openingAmount:7),throwsException);
+    expect(CashRepository.openingInProgressFor(company,user),isFalse);
+  });
+
+  test('shared recovery flight cannot return another account turn through openSession', () async {
+    final original=await uncertainOpening();openingProof=confirmedOpening(original);
+    await waitForQueue();queue.dispose();
+    final audited=_RecoveryGatedQueue(store,scopeResolver:()async=>OfflineSyncScope(companyId:activeCompany,userId:activeUser));
+    queue=audited;repository=buildRepository();audited.pause=true;
+    final previous=repository.reconcilePendingOpenings().then((value)=>value,onError:(Object _) => null);
+    await audited.entered.future;
+    activeCompany='opening-company-b';activeUser='opening-user-b';
+    await identity.saveUserSnapshot(UserModel.fromJson({'id':activeUser,'companyId':activeCompany,
+      'email':'other@example.test','nombreCompleto':'Other synthetic account'}));
+    final next=repository.openSession(openingAmount:7);
+    await Future<void>.delayed(const Duration(milliseconds:50));
+    audited.release.complete();await previous;
+    final result=await next;
+    expect(result.userId,activeUser);
+    expect(result.shiftId,isNot(original.payload['clientSessionId']));
+  });
+
+  for(final outcome in ['confirmed','deleted','newer-evidence']) {
+    test('late UNKNOWN cannot overwrite $outcome after publisher confirmation', () async {
+      final now=DateTime.now().toUtc();
+      final action=PendingSyncAction(id:'sales.attempt:race-sale',type:'sales.attempt',scope:'sales',
+        companyId:company,userId:user,idempotencyKey:'race-sale',entityId:'race-sale',
+        payload:{'expectedTotalSold':2033},status:'requires_action',permanent:true,attempts:0,createdAt:now,updatedAt:now);
+      await store.putPendingAction(action,requireDatabase:true);
+      final entered=Completer<void>(),release=Completer<void>();
+      dio.httpClientAdapter=_Adapter((request) async {
+        if(request.method=='GET') {
+          entered.complete();await release.future;
+          return _json({'status':'UNKNOWN','clientRequestId':'race-sale','guidance':'INCONCLUSIVE'},200);
+        }
+        expect(request.path,'/recovery/reviews');
+        return _json({'id':'review-race','companyId':company,'sourceUserId':user,'sourceActionId':action.id,
+          'actionType':'sales.create','operationId':'race-sale','originalSessionId':null,'expectedAmount':2033,
+          'status':'RESOLVED_REGISTERED','financiallyConfirmed':true,'registeredEntityId':'existing-sale'},200);
+      });
+      final container=ProviderContainer(overrides:[dioProvider.overrideWithValue(dio),
+        offlineStoreProvider.overrideWithValue(store),tokenStorageProvider.overrideWithValue(identity)]);
+      addTearDown(container.dispose);
+      final check=container.read(saleAttemptReconcilerProvider).verify(action);
+      await entered.future;
+      await RecoveryReviewRepository(dio,store,tokenStorage:identity).submit(action);
+      expect((await actions()).single.status,'review_resolved');
+      if(outcome=='deleted')await store.removePendingAction(action.id);
+      if(outcome=='newer-evidence') {
+        final saved=(await actions()).single;
+        await store.updatePendingAction(saved.copyWith(payload:{...saved.payload,'newEvidence':'keep'}));
+      }
+      release.complete();await check;
+      if(outcome=='deleted') { expect(await actions(),isEmpty); }
+      else {
+        final saved=(await actions()).single;
+        expect(saved.status,'review_resolved');expect(saved.payload['recoveryReviewStatus'],'RESOLVED_REGISTERED');
+        if(outcome=='newer-evidence')expect(saved.payload['newEvidence'],'keep');
+      }
+    });
+  }
+
+  test('ninety publisher confirmations survive concurrent delayed reconciliation', () async {
+    final now=DateTime.now().toUtc();
+    final rows=List.generate(90,(i)=>PendingSyncAction(id:'sales.attempt:concurrent-$i',type:'sales.attempt',scope:'sales',
+      companyId:company,userId:user,idempotencyKey:'concurrent-$i',entityId:'concurrent-$i',payload:{'expectedTotalSold':2033},
+      status:'requires_action',permanent:true,attempts:0,createdAt:now,updatedAt:now));
+    for(final action in rows){await store.putPendingAction(action,requireDatabase:true);}
+    final entered=Completer<void>(),release=Completer<void>();
+    var queries=0,metadataPosts=0;
+    dio.httpClientAdapter=_Adapter((request) async {
+      if(request.method=='GET') {
+        queries++;if(!entered.isCompleted)entered.complete();await release.future;
+        final id=request.path.split('/').reversed.skip(1).first;
+        return _json({'status':'UNKNOWN','clientRequestId':id,'guidance':'INCONCLUSIVE'},200);
+      }
+      expect(request.path,'/recovery/reviews');metadataPosts++;
+      final body=request.data as Map;
+      return _json({'id':'review-${body['operationId']}','companyId':company,'sourceUserId':user,
+        'sourceActionId':body['sourceActionId'],'actionType':'sales.create','operationId':body['operationId'],
+        'originalSessionId':null,'expectedAmount':2033,'status':'RESOLVED_REGISTERED','financiallyConfirmed':true,
+        'registeredEntityId':'existing-${body['operationId']}'},200);
+    });
+    final container=ProviderContainer(overrides:[dioProvider.overrideWithValue(dio),
+      offlineStoreProvider.overrideWithValue(store),tokenStorageProvider.overrideWithValue(identity)]);
+    addTearDown(container.dispose);
+    final check=container.read(saleAttemptReconcilerProvider).syncPendingAttempts(companyId:company,userId:user,maxAttempts:90);
+    await entered.future;
+    final reviews=RecoveryReviewRepository(dio,store,tokenStorage:identity);
+    for(final action in rows){await reviews.submit(action);}
+    expect((await actions()).where((a)=>a.status!='review_resolved'),isEmpty);
+    release.complete();await check;
+    expect(await store.listUnresolvedSaleAttempts(companyId:company,userId:user),isEmpty);
+    expect((await actions()).where((a)=>a.status=='review_resolved'),hasLength(90));
+    expect(metadataPosts,90);expect(queries,90);
+    expect(await store.listSaleAttemptAudit(companyId:company,limit:200),hasLength(90));
+  });
+
 }
 
 ResponseBody _json(Object data, int status) => ResponseBody.fromString(
@@ -623,5 +1001,20 @@ class _MemorySealStore implements OfflineEmergencySealStore {
   @override
   Future<void> write(String key, String value) async {
     values[key] = value;
+  }
+}
+
+class _RecoveryGatedQueue extends SyncQueueService {
+  _RecoveryGatedQueue(super.store, {super.scopeResolver});
+  bool pause = false;
+  final entered = Completer<void>(), release = Completer<void>();
+  @override
+  Future<void> refreshStats() async {
+    if (pause) {
+      if (!entered.isCompleted) entered.complete();
+      await release.future;
+    } else {
+      await super.refreshStats();
+    }
   }
 }

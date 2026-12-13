@@ -4,6 +4,16 @@ Last audited: 2026-09-02.
 
 Do not store secrets in this document. Secret-bearing files exist locally; report only their paths and purpose, never their values.
 
+Recovery technical closure (local candidate, 2026-12-12):
+`RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED` is a non-secret feature flag. Absent,
+empty or any value other than exact `true` disables new automatic negative
+closures. Positive confirmation remains available. Enabling it requires all
+backend instances to enforce the shared sale-request registration lock/guard.
+Each source case also requires an explicit supported client-capability event;
+the flag does not force old client journals to adopt an unknown status.
+Disabling the flag pauses new closures, but existing closed identities remain
+blocked. No real environment file or production value was edited in this task.
+
 Global release administration (2026-12-10 candidate):
 `APP_RELEASE_PUBLISHER_USER_IDS` is a comma-separated list of authenticated
 FullPOS user IDs authorized by the platform owner. JWT and ADMIN remain required.
