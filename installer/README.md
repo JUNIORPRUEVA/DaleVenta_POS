@@ -43,7 +43,7 @@ ejecutable, el acceso directo y este instalador, ademas del maestro cuadrado
 para los iconos launcher de Android. No corras `flutter_launcher_icons` con
 `windows.generate: true`: sobrescribiria el `.ico` con uno de una sola resolucion.
 
-`installer/redist/` esta ignorado por git para no versionar binarios de terceros. Si esos instaladores estan presentes se incluyen y se ejecutan de forma silenciosa; si no estan presentes, el instalador se genera sin ellos.
+`installer/redist/` esta ignorado por git para no versionar binarios de terceros. Visual C++ x64 es obligatorio: si falta o su firma/producto no son validos, la compilacion se detiene. WebView2 sigue siendo opcional. Los redistribuibles incluidos se ejecutan de forma silenciosa.
 
 ## Redistributables
 
