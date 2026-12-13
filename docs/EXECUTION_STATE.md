@@ -1,5 +1,238 @@
 # Execution State
 
+## Continuidad de checkout y recuperación — validación local, 2026-12-12
+
+Se añadió comprobación del intento original al pulsar Cobrar, antes de derivar
+la identidad del ticket. Un cierre válido permite continuar el mismo checkout
+con revisión nueva sin esperar el barrido periódico. El intento cerrado permanece
+archivado; el envío original no se repite. Otros tickets siguen permitidos aun
+con idéntico contenido. Una respuesta incierta no permite duplicar el mismo cobro.
+
+Checkpoint previo de140 archivos en `.uat/checkout-recovery-baseline`.
+GO local. Análisis sin incidencias, compilación web JS final PASS (74.8 s), regresión565 PASS/5 omitidas condicionadas, pruebas
+dirigidas105 PASS y revalidación final de durabilidad41 PASS. Revisión del delta y
+diff sin errores. Informe: `docs/audits/CHECKOUT_RECOVERY_CONTINUITY_20261212.md`.
+Sin producción, migraciones, configuración, PR, commit, push ni release.
+Pendiente publicación coordinada y aceptación de pendientes reales.
+
+## Cierre técnico de recuperación — GO local acotado, 2026-12-12
+
+Supera la limitación técnica de la fase anterior: cierre de solicitudes ausentes
+tras tres horas de registro servidor, prueba durable y exclusión transaccional
+de envíos atrasados. Requiere flag explícito y origen compatible; sigue apagado
+por defecto. Se conservan los diarios, pagos declarados, alcance de empresa y
+actor; contradicciones financieras e identidades insuficientes siguen en revisión.
+No se promete autocorrección universal ni se declara resuelto un caso productivo.
+
+Se corrigieron además el cambio de diario online/offline, rechazos temporales403,
+caché de comprobación malformado, preservación de la revisión del ticket ante
+respuestas tardías y coincidencias SQL ambiguas del inventario estimado local.
+Validación final: backend 3,474 PASS/747 omitidas; PostgreSQL real 107 PASS;
+Flutter 558 PASS/5 omitidas; Chrome seis PASS. Analyze sin incidencias;
+API y web local compilan. Diff revisado y `git diff --check` PASS.
+
+Checkpoint de132 rutas preservado. Inventario de esta fase:
+`.uat/recovery-closure-inventory.json`. Informe completo:
+`docs/audits/RECOVERY_REQUEST_CLOSURE_VERIFICATION_20261212.md`.
+Sin producción, migraciones compartidas, release, commit, push ni PR. Pendiente
+integración/publicación coordinada, configuración autorizada y comprobación de
+los casos reales. El guardia de identidades cerradas debe mantenerse en rollback.
+
+## Recuperación automática — comprobada localmente; autonomía total NO-GO, 2026-12-12
+
+Checkpoint previo de128 rutas en `.uat/recovery-auto-baseline`. Se añadió un
+sondeo acotado de casos persistidos aun sin diario local, con comprobación exacta,
+aislamiento y auditoría. El publicador conserva cursor/pausas por dueño. Una sola
+acción de pantalla comprueba intentos locales y casos de empresa. Se corrigió
+la paginación descubierta con PostgreSQL real y se protege el movimiento de caja
+huérfano frente a una falsa decisión NOT_PERFORMED.
+
+No se implementó la retirada automática por tres horas o mera ausencia: todavía
+falta una prueba negativa durable y exclusión de solicitudes atrasadas. Por ello
+el requisito completo de eliminación autónoma permanece NO-GO. No se modificó
+producción ni se abrió PR. Backend:3459 PASS/735 omitidas condicionadas;
+58 dirigidas PASS;4 PostgreSQL PASS. Flutter:513 PASS/5 omitidas condicionadas;
+67 dirigidas finales PASS y28 del repositorio tras revisar la notificación PASS.
+Analyze y builds API/web local PASS; capturas390/1280 inspeccionadas; diff limpio.
+Informe: `docs/audits/RECOVERY_AUTOMATION_VERIFICATION_20261212.md`.
+
+## Corrección de los tres hallazgos de recuperación — GO local, 2026-12-12
+
+Autorización explícita del usuario: corregir todos los hallazgos y comprobar de
+nuevo. Checkpoint previo de124 archivos en `.uat/recovery-three-fixes-baseline`.
+Observaciones atrasadas usan compare-and-update y no reviven filas archivadas o
+eliminadas; se conservan los metadatos de reintento. Vuelos y pausas de apertura
+son propios de empresa/usuario, con revalidación al terminar la espera. La primera
+apertura online puede recuperar un turno existente solo tras POST propio y GET
+fresco coincidentes, conserva su importe real y archiva la solicitud sin crear
+otro turno. El publicador aplaza cash.open foreground mientras se conoce su
+resultado. Replays y permisos offline conservan sus validaciones originales.
+
+478 Flutter PASS/5 omitidas condicionadas;2 Chrome PASS;105 pruebas dirigidas
+tras revisión del delta PASS;2 reproducciones originales seleccionadas PASS;
+51 backend PASS;173 PostgreSQL PASS;47 HTTP PASS. Analyze limpio; compilación web
+local PASS. Los fixtures de90 operaciones confirmadas simultáneamente con
+respuestas atrasadas no reactivan ningún pendiente. No hay cambios del backend,
+contrato ni esquema en esta corrección. Sin producción, deploy, release, commit,
+push ni PR. Pendiente publicación coordinada y aceptación de los casos reales.
+Informe: `docs/audits/CASH_RECOVERY_CONCURRENCY_FIX_20261212.md`.
+
+## Reauditoría de caja y recuperación — NO-GO, 2026-12-12
+
+El GO local anterior queda superado por tres fallos de aceptación reproducidos:
+respuesta UNKNOWN atrasada reactiva un cobro ya archivado por el publicador;
+un vuelo de apertura compartido devuelve a B el turno de A tras cambio de cuenta;
+la primera apertura sobre un turno ya existente todavía genera un pendiente
+innecesario.90 regresiones Flutter y51 backend PASS, pero3 reproducciones nuevas
+FAIL repetidos. No se modificó la lógica;30 archivos de aplicación/pruebas
+conservan SHA256 del candidato anterior. Se actualizan solo documentos de auditoría.
+No cerrar, publicar ni considerar blindada esta corrección antes de resolverlos.
+Informe: `docs/audits/CASH_RECOVERY_REAUDIT_20261212.md`.
+
+## Apertura incierta y recuperación en grupo — candidato local, 2026-12-12
+
+Usuario confirma que los aproximadamente90 pendientes de Sarah y Café sí son
+ventas existentes en el historial. Implementada conciliación de apertura por
+UUID/importe/empresa/usuario, archivo durable compare-and-update y recuperación
+del turno abierto o liberación del intento cerrado. Reintento explícito conserva
+la identidad y recibo originales; consulta automática no crea aperturas. Respeta
+turnos24h, permisos offline, cierre pendiente, cambios de cuenta y Retry-After.
+Lotes de recuperación comprueban registros existentes sin reenviar cobros;
+avance/cancelación, agrupación, auditoría individual y conservación de ambiguos.
+Publicación de incidencias puede confirmar registros exactos en el backend.
+
+Checkpoint previo de93 archivos en `.uat/cash-batch-baseline`; se preservan los
+trabajos fiscales previos.3452 backend PASS/731 condicionadas omitidas;
+173 PostgreSQL PASS/5 suites;47 HTTP PASS/3 suites;456 Flutter PASS/5 omitidas
+por entorno;90 pruebas dirigidas posteriores PASS. Analyze sin incidencias;
+API build y web build local PASS. Prueba funcional de90 confirmaciones con SQLite
+y capturas390/1280px. No acceso a los90 registros reales, producción, migración
+compartida, deploy, release, commit ni push de esta fase. Falta publicación
+coordinada del backend y cliente y aceptación en el equipo afectado. Informe:
+`docs/audits/CASH_OPENING_AND_BATCH_RECOVERY_20261212.md`.
+
+## Devoluciones parciales — corrección local validada, 2026-12-12
+
+Autorización: corregir ambos hallazgos de `.uat/FINAL_INDEPENDENT_AUDIT_20261212.md`.
+Se conserva checkpoint de87 archivos en `.uat/refund-fix-baseline`. Reparto
+monetario acumulado común; importes previos leídos dentro del bloqueo de venta;
+E34 vinculada al registro real de devolución con aislamiento de empresa e identidad
+de partida, sin contrato HTTP ni migración nueva. Partidas gratuitas no producen
+base negativa y devoluciones de importe cero no abren una obligación E34 falsa.
+Caso346.84 cierra115.61+115.62+115.61, con tres notas/reservas idénticas a sus
+asientos y replays idempotentes.171 PostgreSQL PASS/5 suites;3437 backend PASS;
+85 Flutter PASS;5215 matrices sin diferencias de importe ni bloqueos inesperados;
+252 casos de devoluciones sucesivas más15 mezclas por tasa. Build API PASS.
+46 HTTP PASS;57 pruebas del alcance repetidas tras revisión del delta PASS;
+git diff --check PASS. GO local de estos casos. Informe:
+docs/audits/PARTIAL_REFUND_FIX_20261212.md. Delta propio y15 archivos en
+`.uat/refund-changed-files.json` / `.uat/refund-delta.patch`.
+Sin publicación, cambios productivos, impresión real ni emisión externa.
+
+## Tasas mixtas F01/F02 — corrección local validada, 2026-12-12
+
+El propietario autorizó corregir el hallazgo adicional de la última auditoría.
+Mismo worktree propio `C:/t/fp-fiscal-wire-20261212`; checkpoint de los82 archivos
+heredados de la fase anterior en `.uat/cross-rate-baseline`.
+La prueba permanente de4 artículos falló antes en E31/E32. La corrección conserva
+el total3584.96 e ITBIS494.74 con evidencia por partida y conciliación por tasa,
+sin elevar epsilon global. También preserva la devolución total y convierte
+únicamente validaciones fiscales tipadas locales en HTTP400 después de rollback.
+Matriz adicional1777/1777 PASS;255 subconjuntos PASS;152 PostgreSQL PASS;
+55 Flutter de clasificación/durabilidad PASS;3431 backend PASS/725 omitidas por
+gates;46 HTTP PASS;125 pruebas del alcance PASS tras revisar el delta;build API
+y git diff --check PASS. Sin datos compartidos, emisiones, despliegue o publicación.
+GO local acotado a F01/F02. El GO previo no cubría este hallazgo; lo cierra
+`docs/audits/FISCAL_MIXED_RATE_FIX_20261212.md`. Listado del delta propio en
+`.uat/cross-rate-changed-files.json`. La aceptación fiscal externa sigue pendiente.
+
+## Salida fiscal — corrección y revalidación local, 2026-12-12
+
+Worktree propio `C:/t/fp-fiscal-wire-20261212`, rama
+`agent/fiscal-wire-20261212`, con los71 archivos previos conservados como baseline.
+El worktree original no se modificó. Se corrigen precio fiscal redondeado,
+descuento DOSA omitido, representación de descuentos incluidos y coherencia de
+ITBIS congelado. Cantidades no admitidas avisan antes del cobro; precios no
+representables revierten la transacción y devuelven400, sin falso pendiente.
+Descuentos por indicador y barrera de envío se verifican sobre el cuerpo final.
+
+API build y análisis Flutter completo PASS;3419 backend PASS/721 gates;
+148 PostgreSQL reales PASS;46 HTTP+JWT+PostgreSQL temporal PASS;
+929 Flutter PASS/5 gates;1722 combinaciones de salida fiscal; build web local
+PASS y capturas inspeccionadas de escritorio/teléfono. Se conservan fallos
+intermedios y correcciones de fixtures/launcher en el informe.
+Detalle: `docs/audits/FISCAL_OUTBOUND_FIX_20261212.md`.
+
+GO local de estos casos. Sin commit/push/PR/release, despliegue, emisión real,
+impresión física ni migración compartida. La migración de snapshot heredada
+sigue requiriendo preparación antes del backend futuro; no se agregó otra.
+El instalador156 publicado no incluye este código y no debe sobrescribirse.
+
+## Cierre V01–V06 — correcciones locales verificadas, 2026-12-12
+
+GO local del alcance, posterior al NO-GO histórico de la última auditoría.
+Se corrigen carreras de edición, reintentos normalizados/inmutables, referencia
+original de precio, filas editables, reparto exacto de ITBIS incluido y prioridad
+de scopes PIN. El borde legado con descuento heredado y origen eliminado se
+verificó adicionalmente; la revisión independiente confirmó su cierre.
+Evidencia final: build API y Prisma validate PASS; 3403 backend PASS (710 omitidas
+por gates en esa ejecución), revalidación final del alcance345 PASS; 138 PostgreSQL
+PASS; 499 Flutter PASS tras corregir cierre intermitente del fixture SQLite;
+12000 vectores completos API/app sin diferencias; análisis Flutter y diff PASS.
+Informe/archivos: `docs/audits/FINAL_ECF_FIX_20261212.md`.
+
+Nueva migración aditiva `20261212170000_sale_initial_request_snapshot` aplicada
+únicamente en PostgreSQL local desechable. Debe preceder un futuro despliegue
+autorizado del backend. Históricos sin snapshot conservan lectura compatible.
+Sin commit/push, release, APK, despliegue, migración compartida, datos reales,
+emisión fiscal externa ni impresión física. El GO local no acredita aceptación
+productiva ni garantiza ausencia de todo defecto futuro.
+
+## Última comprobación ampliada — pendientes nuevos, 2026-12-12
+
+NO-GO del candidato completo: la verificación posterior confirmó carrera de
+nota/descuento que vuelve a desalinear cabecera y partidas; replays válidos que
+se rechazan por comparar solicitud con valores normalizados/acumulados u origen
+eliminado; referencia de precio omitida en identidad; fila editable obsoleta;
+9 de12000 repartos por partida diferentes (totales de cabecera coinciden);
+capacidad de grants que puede omitir el PIN actual. Sin correcciones de código
+en esta pasada. Informe: `docs/audits/FINAL_ECF_VERIFICATION_20261212.md`.
+El GO local anterior se limita a sus escenarios y queda superado por este
+NO-GO del conjunto. No publicar ni presentar el flujo como libre de errores.
+
+## Cierre de los 14 hallazgos adicionales — 2026-12-12
+
+Implementados y verificados en worktree aislado, no publicados. Bloqueo
+transaccional de conversión, validación de cliente tenant, snapshots financieros
+atómicos, cálculo decimal exacto/tasa cero, pago con versión financiera estable,
+costos/utilidad coherentes, scopes PIN coexistentes e identidad de replay.
+Informe/matriz F01–F14: `docs/audits/DEEP_ECF_FIX_PLAN_20261212.md`.
+Validación: build API PASS; 3402 pruebas backend PASS; 127 PostgreSQL PASS;
+493 Flutter PASS más revalidación financiera final de72; 1884 vectores API/app
+sin diferencias; análisis Flutter y diff-check PASS. SQLite v9 sólo probada en
+fixtures sintéticas, sin migrar datos del dispositivo. Sin commits/push, release,
+despliegue, datos reales, emisiones ni impresión física. GO local del alcance;
+la aceptación productiva necesita publicación y las comprobaciones externas.
+
+## Corrección ampliada de descuentos y cantidades — 2026-12-12
+
+Continuación local completada: modo `NO_TAX` explícito separado de herencia de
+configuración empresarial, sin reescritura de históricos ni migración de datos.
+Regresión final: 364 Flutter, 102 PostgreSQL y 29 unitarias de impuestos PASS;
+análisis de 12 archivos sin observaciones. Ver informe y logs `no-tax-*` en `.uat`.
+
+El propietario autoriza implementar y validar localmente los siete hallazgos.
+Writer aislado `C:/t/fp-ecf-discounts-20261212`, rama
+`agent/ecf-descuentos-cantidad-20261212`. Cambios anteriores conservados sin
+modificar el worktree fuente; baseline privado por archivo en `.uat`.
+Plan: `docs/audits/ECF_DISCOUNTS_IMPLEMENTATION_20261212.md`.
+Sin commit/push ni publicación autorizados en esta tarea. Ninguna emisión,
+migración compartida, dato real o despliegue. Los siete hallazgos están corregidos
+en el worktree aislado; ver informe para comandos y resultados. GO de corrección
+local: build API, 319 regresiones de negocio, 1644 fiscales, 100 PostgreSQL y
+158 Flutter aprobadas; análisis de 15 archivos sin observaciones.
+La publicación, emisión externa y aceptación física permanecen fuera de este GO.
+
 ## Prioridad factura manual y recuperación — revisión adicional 2026-12-10
 
 Se reprodujeron dos defectos adicionales con evidencia: contrato fiscal

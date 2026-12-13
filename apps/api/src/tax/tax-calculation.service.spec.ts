@@ -2,8 +2,93 @@ import { BadRequestException } from "@nestjs/common";
 import { TaxCalculationService } from "./tax-calculation.service";
 
 describe("TaxCalculationService", () => {
+  it("uses exact included-tax remainders and original index when two fractions are equal", () => {
+    const result = new TaxCalculationService().calculate({ taxEnabled: true, defaultTaxRate: .16,
+      defaultPriceMode: "TAX_INCLUDED", lines: [209.85, 115.89].map(unitPrice => ({
+        description: "Synthetic included tie", quantity: 1, unitPrice,
+      })) });
+    expect(result.lines.map(line => line.taxableBase.toFixed(2))).toEqual(["180.90", "99.91"]);
+    expect(result.lines.map(line => line.taxAmount.toFixed(2))).toEqual(["28.95", "15.98"]);
+    expect(result.total.toFixed(2)).toBe("325.74");
+  });
+  it("breaks mathematically equal global discount remainders by original index", () => {
+    const result = new TaxCalculationService().calculate({ taxEnabled: true, defaultTaxRate: .18,
+      defaultPriceMode: "TAX_ADDED", globalDiscountAmount: .06,
+      lines: [.01, .04, .14, .50].map((unitPrice, index) => ({ description: `Tie ${index}`, quantity: 1, unitPrice,
+        priceMode: index === 3 ? "NO_TAX" as const : "TAX_ADDED" as const })) });
+    expect(result.lines.map(line => line.discountAmount.toFixed(2))).toEqual(["0.00", "0.01", "0.01", "0.04"]);
+  });
+  it("keeps the mixed discounted quotation PDF example consistent with aggregate added tax", () => {
+    const result = new TaxCalculationService().calculate({
+      taxEnabled: true, defaultTaxRate: .18, defaultPriceMode: "TAX_ADDED", globalDiscountAmount: 344,
+      lines: [
+        { quantity: 1, unitPrice: 2400, taxTreatment: "EXEMPT", priceMode: "NO_TAX" },
+        { quantity: 1, unitPrice: 800, priceMode: "TAX_ADDED" },
+        { quantity: 1, unitPrice: 1000, priceMode: "TAX_ADDED" },
+      ],
+    });
+    expect(result.taxableBase.toFixed(2)).toBe("1652.57");
+    expect(result.exemptAmount.toFixed(2)).toBe("2203.43");
+    expect(result.taxAmount.toFixed(2)).toBe("297.46");
+    expect(result.total.toFixed(2)).toBe("4153.46");
+  });
+
   const service = new TaxCalculationService();
   const n = (value: { toFixed(scale?: number): string }) => value.toFixed(2);
+
+  it.each([
+    { price: 0.03, tax: "0.03", total: "0.21" },
+    { price: 0.02, tax: "0.02", total: "0.14" },
+  ])("rounds added ITBIS on the rate total and allocates cents ($price)", ({ price, tax, total }) => {
+    const input = { taxEnabled: true, defaultTaxRate: 0.18,
+      defaultPriceMode: "TAX_ADDED" as const,
+      lines: Array.from({ length: 6 }, (_, i) => ({ description: `Synthetic ${i}`, quantity: 1, unitPrice: price })),
+    };
+    const result = service.calculate(input);
+    expect(n(result.taxAmount)).toBe(tax);
+    expect(n(result.total)).toBe(total);
+    expect(result.lines.map(line => n(line.taxAmount)))
+      .toEqual(service.calculate(input).lines.map(line => n(line.taxAmount)));
+    for (const line of result.lines) {
+      expect(line.taxAmount.gte(0)).toBe(true);
+      expect(n(line.taxableBase.plus(line.taxAmount))).toBe(n(line.lineTotal));
+    }
+  });
+
+  it.each(["TAX_INCLUDED", "TAX_ADDED", "NO_TAX"] as const)(
+    "preserves every discount cent across nine lines (%s)", (mode) => {
+      const result = service.calculate({ taxEnabled: mode !== "NO_TAX",
+        defaultTaxRate: 0.18, defaultPriceMode: mode, globalDiscountAmount: 2250,
+        lines: [3500, 1500, 7500, 2500, 4900, 900, 250, 500, 2700]
+          .map(unitPrice => ({ description: "Synthetic", quantity: 1, unitPrice })),
+      });
+      expect(n(result.discountAmount)).toBe("2250.00");
+      expect(n(result.subtotal)).toBe("24250.00");
+      expect(n(result.total)).toBe(mode === "TAX_ADDED" ? "25960.00" : "22000.00");
+      for (const line of result.lines) {
+        expect(n(line.taxableBase.plus(line.taxAmount).plus(line.exemptAmount)))
+          .toBe(n(line.lineTotal));
+        expect(line.discountAmount.gte(0)).toBe(true);
+        expect(line.discountAmount.lte(line.grossAmount)).toBe(true);
+      }
+    },
+  );
+
+  it("allocates the last cent deterministically across mixed tax and exempt lines", () => {
+    const input = { taxEnabled: true, defaultTaxRate: 0.18,
+      defaultPriceMode: "TAX_INCLUDED" as const, globalDiscountAmount: 0.02,
+      lines: [
+        { description: "18%", quantity: 0.5, unitPrice: 2, discountAmount: 0.01 },
+        { description: "16%", quantity: 1, unitPrice: 1, taxRate: 0.16 },
+        { description: "Exempt", quantity: 1, unitPrice: 1, taxTreatment: "EXEMPT" as const },
+      ] };
+    const result = service.calculate(input);
+    expect(n(result.discountAmount)).toBe("0.03");
+    expect(n(result.total)).toBe("2.97");
+    expect(result.lines.map(line => n(line.discountAmount)))
+      .toEqual(service.calculate(input).lines.map(line => n(line.discountAmount)));
+    expect(n(service.calculate({ ...input, globalDiscountAmount: 10 }).total)).toBe("0.00");
+  });
 
   it("case 1 - keeps totals unchanged when taxes are disabled", () => {
     const result = service.calculate({

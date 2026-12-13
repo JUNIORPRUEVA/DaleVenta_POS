@@ -193,6 +193,7 @@ class ActiveCashSessionController
         _invalidateCashReadsAfterRefresh();
         // A signed local opening can still be awaiting server confirmation.
         _markCashStateUnverified(repository.lastStateFromCache);
+        _markCashStateStaleShift(!session.isWithinOperationWindow());
         TraceLog.log('cash', 'cash.open.done shiftId=${session.shiftId}');
         return session;
       });

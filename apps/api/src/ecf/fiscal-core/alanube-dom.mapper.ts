@@ -2,12 +2,14 @@ import type { EcfFiscalDocument, EcfLine, EcfTaxCategory } from "./ecf-fiscal-do
 import { alanubeKindFor, type AlanubeBillingIndicator, type AlanubeDomMapping,
   type AlanubeDomPayloadDraft, type EcfIssuanceMetadata, validateAlanubeRequestConformance } from "./alanube-dom.contract";
 import { dec, money, moneyNumber, sumMoney } from "./ecf-money";
-import { validateEcfDocument } from "./ecf-validator";
+import { EcfDocumentValidationError, validateEcfDocument } from "./ecf-validator";
+import { representEcfLine } from "./ecf-line-representation";
+import { declaredEcfTaxes } from "./ecf-tax-summary";
 import { ALANUBE_OFFICIAL_REQUIRED_FIELDS } from "../alanube/alanube-official-required-fields";
 
 export function mapEcfToAlanubeDom(document: EcfFiscalDocument, metadata?: EcfIssuanceMetadata): AlanubeDomMapping {
   const validation = validateEcfDocument(document);
-  if (!validation.ok) throw new Error(`Documento e-CF inválido: ${validation.errors.map((e) => e.code).join(", ")}`);
+  if (!validation.ok) throw new EcfDocumentValidationError(validation.errors);
   if (document.currency !== "DOP" || document.lines.some((line) => line.taxCategory === "NON_BILLABLE")) {
     throw new Error("ECF_ALANUBE_UNSUPPORTED_CURRENCY_OR_NON_BILLABLE");
   }
@@ -57,19 +59,21 @@ export function mapEcfToAlanubeDom(document: EcfFiscalDocument, metadata?: EcfIs
 }
 
 function mapLine(line: EcfLine) {
-  const discount = money(line.discountAmount ?? 0);
+  const represented = representEcfLine(line);
+  const discount = represented.discount;
   return {
     lineNumber: line.lineNumber, billingIndicator: billingIndicator(line.taxCategory),
     itemName: line.name, goodServiceIndicator: (line.goodServiceIndicator === "GOOD" ? 1 : 2) as 1 | 2,
     ...(line.description !== undefined ? { itemDescription: line.description } : {}),
-    quantityItem: Number(line.quantity), unitPriceItem: moneyNumber(line.unitPrice),
+    quantityItem: represented.quantity.toNumber(), unitPriceItem: represented.unitPrice.toNumber(),
     ...(discount.gt(0) ? { discountAmount: moneyNumber(discount),
       subDiscounts: [{ subDiscountRate: "$" as const, subDiscountAmount: moneyNumber(discount) }] } : {}),
-    itemAmount: moneyNumber(money(dec(line.quantity).mul(line.unitPrice).minus(discount))),
+    itemAmount: moneyNumber(represented.netAmount),
   };
 }
 
 function mapTotals(document: EcfFiscalDocument): AlanubeDomPayloadDraft["totals"] {
+  const declared = declaredEcfTaxes(document);
   const result: AlanubeDomPayloadDraft["totals"] = { totalAmount: moneyNumber(document.totals.total) };
   const rates = [["ITBIS_18", 1, 18], ["ITBIS_16", 2, 16], ["ITBIS_0", 3, 0]] as const;
   let hasTaxed = false;
@@ -78,7 +82,7 @@ function mapTotals(document: EcfFiscalDocument): AlanubeDomPayloadDraft["totals"
     if (!lines.length) continue;
     hasTaxed = true;
     const base = sumMoney(lines.map((line) => money(dec(line.quantity).mul(line.unitPrice).minus(line.discountAmount ?? 0))));
-    const tax = sumMoney(lines.map((line) => money(money(dec(line.quantity).mul(line.unitPrice).minus(line.discountAmount ?? 0)).mul(line.taxRate))));
+    const tax = declared.get(category)!.tax;
     result[`i${index}AmountTaxed`] = moneyNumber(base);
     result[`itbisS${index}`] = rate;
     result[`itbis${index}Total`] = moneyNumber(tax);

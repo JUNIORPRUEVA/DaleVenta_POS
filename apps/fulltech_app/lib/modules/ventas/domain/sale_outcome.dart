@@ -69,12 +69,21 @@ enum SaleOutcomeClass {
 /// Rechazos que el backend emite ANTES de escribir o dentro de una transacción
 /// que se revierte por completo. Ver la evidencia en la cabecera del archivo.
 const Set<String> definitiveSaleRejectionCodes = {
+  'SALE_ATTEMPT_CLOSED_UNREGISTERED',
+  'SOURCE_QUOTATION_ALREADY_INVOICED',
+  'SOURCE_QUOTATION_CHANGED',
+  'SOURCE_QUOTATION_TOTALS_MISMATCH',
   'POS_TICKET_ID_REQUIRED',
   'POS_TICKET_ALREADY_SETTLED',
   'INSUFFICIENT_WAREHOUSE_STOCK',
   'ECF_LINE_CLASSIFICATION_UNCONFIRMED',
   'ECF_SALE_NOT_READY',
   'ECF_EMISSION_CONTRACT_BLOCKED',
+  // Returned only by local preparation inside POST /sales' transaction;
+  // the sale, stock and numbering are rolled back before provider dispatch.
+  'ECF_SALE_TOTALS_MISMATCH',
+  'ECF_LINE_AMOUNT_NOT_REPRESENTABLE',
+  'ECF_QUANTITY_PRECISION_UNSUPPORTED',
   'ECF_SEQUENCE_EXPIRY_MISMATCH',
   'ECF_NORMAL_SALES_DISABLED',
   'CASH_SESSION_STALE',

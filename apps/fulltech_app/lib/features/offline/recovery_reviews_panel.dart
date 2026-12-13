@@ -10,6 +10,7 @@ import 'recovery_presentation.dart';
 final recoveryReviewsProvider =
     FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
       if (ref.watch(authStateProvider).user?.role != 'ADMIN') return [];
+      ref.watch(recoveryReviewRevisionProvider);
       ref.watch(
         authStateProvider.select(
           (state) => (state.user?.companyId, state.user?.id),
@@ -19,8 +20,9 @@ final recoveryReviewsProvider =
     });
 
 class RecoveryReviewsPanel extends ConsumerStatefulWidget {
-  const RecoveryReviewsPanel({super.key, this.localSaleAttemptIds = const {}});
+  const RecoveryReviewsPanel({super.key, this.localSaleAttemptIds = const {}, this.showBatchAction = true});
   final Set<String> localSaleAttemptIds;
+  final bool showBatchAction;
   @override
   ConsumerState<RecoveryReviewsPanel> createState() =>
       _RecoveryReviewsPanelState();
@@ -28,8 +30,65 @@ class RecoveryReviewsPanel extends ConsumerStatefulWidget {
 
 class _RecoveryReviewsPanelState extends ConsumerState<RecoveryReviewsPanel> {
   final Set<String> _busy = {};
+  bool _batch = false, _cancelled = false;
+  int _checked = 0;
+  Future<void> _verifyAll(List<Map<String, dynamic>> rows) async {
+    if (_batch || _busy.isNotEmpty) return;
+    final owner = ref.read(authStateProvider).user;
+    if (owner?.role != 'ADMIN') return;
+    setState(() {
+      _batch = true;
+      _cancelled = false;
+      _checked = 0;
+    });
+    try {
+      final result = await ref
+          .read(recoveryReviewRepositoryProvider)
+          .verifyAll(
+            rows,
+            cancelled: () => !mounted || _cancelled,
+            isCurrentOwner: () async {
+              final current = ref.read(authStateProvider).user;
+              return mounted &&
+                  current?.role == 'ADMIN' &&
+                  current?.id == owner?.id &&
+                  current?.companyId == owner?.companyId;
+            },
+            progress: (checked, _) {
+              if (mounted) setState(() => _checked = checked);
+            },
+          );
+      ref.invalidate(recoveryReviewsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+            '${result.checked < rows.length ? 'Comprobación pausada. ' : ''}${result.confirmed} registros confirmados. ${result.closed} intentos cerrados sin registro. ${result.kept} siguen guardados para comprobar. No se repitieron cobros.',
+            ),
+          ),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              userSafeErrorMessage(
+                error,
+                fallback:
+                    'No se pudo completar. Los pendientes siguen guardados.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _batch = false);
+    }
+  }
+
   Future<void> _perform(String id, Future<void> Function() task) async {
-    if (_busy.contains(id)) return;
+    if (_batch || _busy.contains(id)) return;
     setState(() => _busy.add(id));
     try {
       await task();
@@ -150,13 +209,18 @@ class _RecoveryReviewsPanelState extends ConsumerState<RecoveryReviewsPanel> {
       data: (rows) {
         if (rows.isEmpty) return const SizedBox.shrink();
         final userId = ref.read(authStateProvider).user?.id;
-        final open = rows.where((r) => r['needsIntervention'] == true &&
-          !(r['sourceUserId'] == userId &&
-            widget.localSaleAttemptIds.contains(r['sourceActionId']))).toList();
+        final open = rows
+            .where(
+              (r) =>
+                  r['needsIntervention'] == true &&
+                  !(r['sourceUserId'] == userId &&
+                      widget.localSaleAttemptIds.contains(r['sourceActionId'])),
+            )
+            .toList();
         if (open.isEmpty) return const SizedBox.shrink();
         Widget entry(Map<String, dynamic> row) {
           final id = row['id'] as String;
-          final busy = _busy.contains(id);
+          final busy = _batch || _busy.contains(id);
           return ExpansionTile(
             key: PageStorageKey('review-$id'),
             shape: const Border(),
@@ -209,9 +273,11 @@ class _RecoveryReviewsPanelState extends ConsumerState<RecoveryReviewsPanel> {
                       label: Text(busy ? 'Comprobando…' : 'Comprobar registro'),
                     ),
                     TextButton(
-                        onPressed: busy ? null : () => _decision(row, 'NOT_PERFORMED'),
-                        child: const Text('Eliminar pendiente'),
-                      ),
+                      onPressed: busy
+                          ? null
+                          : () => _decision(row, 'NOT_PERFORMED'),
+                      child: const Text('Eliminar pendiente'),
+                    ),
                   ],
                 ),
               ],
@@ -228,7 +294,43 @@ class _RecoveryReviewsPanelState extends ConsumerState<RecoveryReviewsPanel> {
                 'Por comprobar',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
-              for (final row in open) entry(row),
+              if (widget.showBatchAction && open.length > 1) ...[
+                const Text(
+                  'Confirma únicamente los registros que coinciden con el servidor.',
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: _batch || _busy.isNotEmpty
+                          ? null
+                          : () => _verifyAll(open),
+                      icon: const Icon(Icons.playlist_add_check),
+                      label: Text(
+                        _batch
+                            ? 'Comprobados $_checked de ${open.length}'
+                            : 'Verificar y confirmar todos',
+                      ),
+                    ),
+                    if (_batch)
+                      TextButton(
+                        onPressed: () => setState(() => _cancelled = true),
+                        child: const Text('Detener'),
+                      ),
+                  ],
+                ),
+                if (_batch) const LinearProgressIndicator(),
+              ],
+              if (open.length <= 10)
+                for (final row in open) entry(row)
+              else
+                ExpansionTile(
+                  key: const PageStorageKey('company-recovery-group'),
+                  tilePadding: EdgeInsets.zero,
+                  title: Text('Operaciones por comprobar (${open.length})'),
+                  children: open.map(entry).toList(),
+                ),
             ],
           ],
         );

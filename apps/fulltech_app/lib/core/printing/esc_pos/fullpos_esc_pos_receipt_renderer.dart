@@ -435,14 +435,13 @@ class FullPosEscPosReceiptRenderer implements ThermalReceiptRenderer {
       } else {
         for (final line in ReceiptTextUtils.wrap(
           _clean(item.name),
-          thermalProfile.usableChars,
+          thermalProfile.usableFontAChars,
         )) {
-          addB(line);
+          addA(line, styles: boldA);
         }
         addB(
           '${item.qtyText} x ${_amount(item.unitPrice)} = ${_amount(item.total)}',
         );
-        addB('ITBIS: ${_money(item.taxAmount)}');
       }
       if (item.discount > 0) {
         addB('   Desc. -${_money(item.discount)}', styles: normalB);

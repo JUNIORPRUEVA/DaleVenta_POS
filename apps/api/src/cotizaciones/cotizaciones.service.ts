@@ -2,6 +2,7 @@ import { LicenseEntitlementsService } from "../license/plans/license-entitlement
 import {
   BadGatewayException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -44,6 +45,7 @@ import {
 import { SendCotizacionWhatsappDto } from "./dto/send-cotizacion-whatsapp.dto";
 import { UpdateCotizacionDto } from "./dto/update-cotizacion.dto";
 import { TaxService } from "../tax/tax.service";
+import type { TaxCalculationLineResult } from "../tax/tax-calculation.service";
 import {
   DEFAULT_UNIT_OF_MEASURE,
   unitSnapshotFields,
@@ -770,7 +772,7 @@ export class CotizacionesService {
 
     const customerPhoneNormalized = normalizePhone(customerPhone);
 
-    let normalized: Array<any> = await this.normalizeItems(companyId, dto.items);
+    let normalized: Awaited<ReturnType<CotizacionesService["normalizeItems"]>> = await this.normalizeItems(companyId, dto.items);
     const wholesalePricing = await this.resolveWholesalePricingForQuote(
       companyId,
       user,
@@ -791,7 +793,7 @@ export class CotizacionesService {
           appliedPricingRuleId: resolved.ruleId,
           appliedPricingRuleMode: resolved.ruleMode,
           appliedPricingSnapshot: resolved.snapshot,
-          lineTotal: item.qty.mul(resolved.unitPrice),
+          lineTotal: item.qty.mul(resolved.unitPrice).toDecimalPlaces(2),
           profit:
             item.subtotalCost == null
               ? null
@@ -806,10 +808,10 @@ export class CotizacionesService {
     // y el bruto original (originalUnitPrice × qty).
     const realLineValues = normalized.map((item) => {
       const originalPrice = item.originalUnitPriceSnapshot ?? item.unitPrice;
-      const realGross = item.qty.mul(originalPrice);
+      const realGross = item.qty.mul(originalPrice).toDecimalPlaces(2);
       const realLineDiscount = Prisma.Decimal.max(
         new Prisma.Decimal(0),
-        realGross.minus(item.qty.mul(item.unitPrice)),
+        realGross.minus(item.qty.mul(item.unitPrice).toDecimalPlaces(2)),
       );
       return { realGross, realLineDiscount };
     });
@@ -856,7 +858,8 @@ export class CotizacionesService {
     const itbisAmount = taxCalculation.taxAmount;
     const total = taxCalculation.total;
     const totalCost = hasUnknownCost ? null : subtotalCost;
-    const totalProfit = hasUnknownCost ? null : total.minus(subtotalCost);
+    const totalProfit = hasUnknownCost ? null
+      : taxCalculation.taxableBase.plus(taxCalculation.exemptAmount).minus(subtotalCost).toDecimalPlaces(2);
 
     return this.prisma
       .$transaction(async (tx) => {
@@ -897,41 +900,8 @@ export class CotizacionesService {
             total,
             totalProfit,
             items: {
-              create: normalized.map((item, index) => ({
-                productId: item.productId,
-                productSource: item.productSource,
-                sourceProductId: item.sourceProductId,
-                productNameSnapshot: item.productNameSnapshot,
-                productImageSnapshot: item.productImageSnapshot,
-                originalUnitPriceSnapshot: item.originalUnitPriceSnapshot,
-                appliedPriceListId: item.appliedPriceListId,
-                appliedPriceListNameSnapshot: item.appliedPriceListNameSnapshot,
-                appliedPricingRuleId: item.appliedPricingRuleId,
-                appliedPricingRuleMode: item.appliedPricingRuleMode,
-                appliedPricingSnapshot: item.appliedPricingSnapshot,
-                qty: item.qty,
-                unitCodeSnapshot: item.unitCodeSnapshot,
-                unitNameSnapshot: item.unitNameSnapshot,
-                unitSymbolSnapshot: item.unitSymbolSnapshot,
-                unitPrecisionSnapshot: item.unitPrecisionSnapshot,
-                unitPrice: item.unitPrice,
-                costUnitSnapshot: item.costUnitSnapshot,
-                subtotalCost: item.subtotalCost,
-                taxTreatment: item.taxTreatment,
-                taxPriceMode: item.taxPriceMode ?? defaultPriceMode,
-                grossAmount: realLineValues[index].realGross,
-                lineDiscountAmount: realLineValues[index].realLineDiscount,
-                taxableBase: taxCalculation.lines[index]?.taxableBase ?? new Prisma.Decimal(0),
-                taxRate: taxCalculation.lines[index]?.taxRate ?? new Prisma.Decimal(0),
-                taxAmount: taxCalculation.lines[index]?.taxAmount ?? new Prisma.Decimal(0),
-                exemptAmount: taxCalculation.lines[index]?.exemptAmount ?? item.lineTotal,
-                taxIncluded: taxCalculation.lines[index]?.taxIncluded ?? false,
-                taxExempt: taxCalculation.lines[index]?.taxExempt ?? true,
-                lineTotal: taxCalculation.lines[index]?.lineTotal ?? item.lineTotal,
-                profit: item.subtotalCost == null
-                  ? null
-                  : (taxCalculation.lines[index]?.lineTotal ?? item.lineTotal).minus(item.subtotalCost),
-              })),
+              create: normalized.map((item, index) =>
+                this.buildQuoteItemData(item, taxCalculation.lines[index], defaultPriceMode)),
             },
           },
           include: this.buildQuoteInclude(),
@@ -977,9 +947,58 @@ export class CotizacionesService {
       throw new ForbiddenException("No puedes editar esta cotización");
     }
 
+    const noteOnly = dto.items === undefined && dto.globalDiscountAmount === undefined &&
+      dto.customerId === undefined && dto.customerName === undefined && dto.customerPhone === undefined &&
+      dto.priceListId === undefined && dto.priceListManualOverride === undefined &&
+      dto.includeItbis === undefined && dto.itbisRate === undefined;
+    if (noteOnly) {
+      // Notes do not own financial fields. Read-before-write may be stale, so
+      // write only the requested note and return the current financial snapshot.
+      const updated = await this.prisma.$transaction(async tx => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM "Cotizacion" WHERE company_id = ${companyId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+        if (!locked.length) throw new ConflictException({ code: "QUOTATION_VERSION_CONFLICT",
+          message: "La cotización cambió mientras la editabas. Vuelve a abrirla antes de guardar." });
+        const saved = await tx.cotizacion.update({ where: { id, companyId },
+          data: dto.note === undefined ? {} : { note: dto.note?.trim() || null },
+          include: this.buildQuoteInclude() });
+        await this.telemetry?.enqueueBusinessEvent(tx, { companyId, actorUserId: user.id,
+          eventType: "QUOTATION_UPDATED", entityType: "quotation", entityId: id, feature: "QUOTATIONS" });
+        return saved;
+      });
+      await this.invalidateQuoteCache("cotizacion.update");
+      return updated;
+    }
+
+    if (dto.items && !dto.items.length) {
+      throw new BadRequestException("Agrega al menos un producto al ticket");
+    }
+    const nextCustomerName = (dto.customerName ?? current.customerName).trim();
+    const nextCustomerPhone = (dto.customerPhone ?? current.customerPhone).trim();
+    if (!nextCustomerName || !nextCustomerPhone) {
+      throw new BadRequestException("Nombre y teléfono de cliente requeridos");
+    }
+    const nextCustomerPhoneNormalized = normalizePhone(nextCustomerPhone);
+    let pricingCustomerId = dto.customerId ?? current.customerId;
+    if (dto.customerPhone !== undefined && dto.customerId === undefined) {
+      const customer = await this.prisma.client.findFirst({
+        where: { companyId, isDeleted: false, phoneNormalized: nextCustomerPhoneNormalized },
+        select: { id: true },
+      });
+      pricingCustomerId = customer?.id ?? null;
+    }
+    if (pricingCustomerId && !await this.prisma.client.findFirst({
+      where: { id: pricingCustomerId, companyId, isDeleted: false }, select: { id: true },
+    })) {
+      throw new BadRequestException("Cliente no pertenece a esta empresa.");
+    }
+    const pricingContextChanged = pricingCustomerId !== current.customerId ||
+      dto.priceListId !== undefined || dto.priceListManualOverride !== undefined;
+    const recalculate = dto.items !== undefined || dto.globalDiscountAmount !== undefined || pricingContextChanged;
     const fiscalSettings = await this.taxes.getCompanyFiscalSettings(companyId);
-    if (fiscalSettings.taxEnabled) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes');
-    const defaultPriceMode = this.taxes.resolvePriceMode(fiscalSettings);
+    const taxEnabled = dto.items ? fiscalSettings.taxEnabled : current.fiscalTaxEnabled;
+    const defaultTaxRate = dto.items ? fiscalSettings.defaultTaxRate : current.itbisRate;
+    const defaultPriceMode = dto.items ? this.taxes.resolvePriceMode(fiscalSettings) : current.fiscalPriceMode;
+    if (recalculate && taxEnabled) await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes');
     let includeItbis = current.includeItbis;
     let itbisRate = new Prisma.Decimal(current.itbisRate);
     const currentGeneralDiscountAmount = this.toNumber(
@@ -990,13 +1009,71 @@ export class CotizacionesService {
       ).globalDiscountAmount,
     );
 
-    const nextItems = dto.items
+    let nextItems: Awaited<ReturnType<CotizacionesService["normalizeItems"]>> | null = dto.items
       ? await this.normalizeItems(companyId, dto.items as CreateCotizacionItemDto[])
+      : recalculate ? current.items.map(item => ({
+          ...item,
+          originalUnitPriceSnapshot: item.originalUnitPriceSnapshot ?? item.unitPrice,
+          appliedPricingSnapshot: item.appliedPricingSnapshot ?? undefined,
+          manualUnitPriceOverride: (item.appliedPricingSnapshot as Record<string, unknown> | null)?.manualUnitPriceOverride === true,
+          subtotalCost: item.subtotalCost?.toDecimalPlaces(2) ?? null,
+          lineTotal: item.qty.mul(item.unitPrice).toDecimalPlaces(2),
+        })) : null;
+    const requestedPriceListId = dto.priceListId ??
+      ((dto.priceListManualOverride ?? current.priceListManualOverride) ? current.priceListId ?? undefined : undefined);
+    const pricingDto = {
+      items: dto.items ?? [],
+      priceListId: requestedPriceListId,
+      priceListManualOverride: dto.priceListManualOverride ?? current.priceListManualOverride,
+    };
+    if (nextItems && pricingContextChanged && !dto.items && this.priceLists) {
+      // Resolve the header first so tenant, entitlement and manual-list permission
+      // checks run before the read-only per-product price resolution.
+      const header = await this.priceLists.resolveDocumentPricing({ companyId, user,
+        customerId: pricingCustomerId, requestedPriceListId: requestedPriceListId ?? null,
+        requestedPriceListManualOverride: pricingDto.priceListManualOverride, lines: [] });
+      nextItems = await Promise.all(nextItems.map(async item => {
+        if (!item.productId) return item;
+        if (item.manualUnitPriceOverride) return { ...item,
+          appliedPriceListId: null, appliedPriceListNameSnapshot: null,
+          appliedPricingRuleId: null, appliedPricingRuleMode: null,
+          appliedPricingSnapshot: { manualUnitPriceOverride: true } };
+        const resolved = await this.priceLists!.resolveLine(user, { productId: item.productId,
+          qty: Number(item.qty), ...(header.priceListId ? { priceListId: header.priceListId } : {}) });
+        const unitPrice = new Prisma.Decimal(resolved.unitPrice).toDecimalPlaces(2);
+        return { ...item, unitPrice, originalUnitPriceSnapshot: Prisma.Decimal.max(resolved.originalUnitPrice, unitPrice),
+          appliedPriceListId: null, appliedPriceListNameSnapshot: null,
+          appliedPricingRuleId: null, appliedPricingRuleMode: null, appliedPricingSnapshot: undefined,
+          lineTotal: item.qty.mul(unitPrice).toDecimalPlaces(2) };
+      }));
+    }
+    const wholesalePricing = nextItems && (dto.items !== undefined || pricingContextChanged)
+      ? await this.resolveWholesalePricingForQuote(companyId, user,
+          pricingCustomerId, pricingDto, nextItems)
       : null;
+    if (nextItems && wholesalePricing) {
+      nextItems = nextItems.map((item, index) => {
+        const resolved = wholesalePricing.lines.get(index);
+        if (!resolved) return item;
+        const lineTotal = item.qty.mul(resolved.unitPrice).toDecimalPlaces(2);
+        return {
+          ...item,
+          unitPrice: resolved.unitPrice,
+          originalUnitPriceSnapshot: resolved.originalUnitPrice,
+          appliedPriceListId: resolved.priceListId,
+          appliedPriceListNameSnapshot: resolved.priceListName,
+          appliedPricingRuleId: resolved.ruleId,
+          appliedPricingRuleMode: resolved.ruleMode,
+          appliedPricingSnapshot: resolved.snapshot,
+          lineTotal,
+          profit: item.subtotalCost == null ? null : lineTotal.minus(item.subtotalCost),
+        };
+      });
+    }
     let taxCalculation = nextItems
       ? this.taxes.calculatorService.calculate({
-          taxEnabled: fiscalSettings.taxEnabled,
-          defaultTaxRate: fiscalSettings.defaultTaxRate,
+          taxEnabled,
+          defaultTaxRate,
           defaultPriceMode,
           globalDiscountAmount: dto.globalDiscountAmount ?? currentGeneralDiscountAmount,
           lines: nextItems.map((item) => ({
@@ -1004,7 +1081,7 @@ export class CotizacionesService {
             quantity: item.qty,
             unitPrice: item.unitPrice,
             taxTreatment: item.taxTreatment,
-            taxRate: item.taxRate ?? fiscalSettings.defaultTaxRate,
+            taxRate: item.taxRate ?? defaultTaxRate,
             priceMode: item.taxPriceMode ?? defaultPriceMode,
           })),
         })
@@ -1046,9 +1123,9 @@ export class CotizacionesService {
           subtotalCost = subtotalCost.plus(line.subtotalCost);
         }
       }
-      includeItbis = fiscalSettings.taxEnabled && (taxCalculation?.taxAmount.gt(0) ?? false);
-      itbisRate = new Prisma.Decimal(fiscalSettings.defaultTaxRate);
-      subtotal = fiscalSettings.taxEnabled
+      includeItbis = taxEnabled && (taxCalculation?.taxAmount.gt(0) ?? false);
+      itbisRate = new Prisma.Decimal(defaultTaxRate);
+      subtotal = taxEnabled
         ? (taxCalculation?.taxableBase ?? new Prisma.Decimal(0)).plus(taxCalculation?.exemptAmount ?? new Prisma.Decimal(0))
         : rawSubtotal;
       itbisAmount = taxCalculation?.taxAmount ?? new Prisma.Decimal(0);
@@ -1056,10 +1133,10 @@ export class CotizacionesService {
       // Descuento REAL por línea y bruto original (mismo criterio que create).
       realLineValues = nextItems.map((item) => {
         const originalPrice = item.originalUnitPriceSnapshot ?? item.unitPrice;
-        const realGross = item.qty.mul(originalPrice);
+        const realGross = item.qty.mul(originalPrice).toDecimalPlaces(2);
         const realLineDiscount = Prisma.Decimal.max(
           new Prisma.Decimal(0),
-          realGross.minus(item.qty.mul(item.unitPrice)),
+          realGross.minus(item.qty.mul(item.unitPrice).toDecimalPlaces(2)),
         );
         return { realGross, realLineDiscount };
       });
@@ -1070,54 +1147,23 @@ export class CotizacionesService {
       documentDiscountAmount = totalRealLineDiscount.plus(generalDiscountAmount);
       total = taxCalculation?.total ?? new Prisma.Decimal(0);
       totalCost = hasUnknownCost ? null : subtotalCost;
-      totalProfit = hasUnknownCost ? null : total.minus(subtotalCost);
-    } else if (dto.globalDiscountAmount !== undefined) {
-      taxCalculation = this.taxes.calculatorService.calculate({
-        taxEnabled: current.fiscalTaxEnabled,
-        defaultTaxRate: current.itbisRate,
-        defaultPriceMode: current.fiscalPriceMode,
-        globalDiscountAmount: dto.globalDiscountAmount,
-        lines: current.items.map((item) => ({
-          description: item.productNameSnapshot,
-          quantity: item.qty,
-          unitPrice: item.unitPrice,
-          taxTreatment: item.taxTreatment,
-          taxRate: item.taxRate,
-          priceMode: item.taxPriceMode,
-        })),
-      });
-      subtotal = current.fiscalTaxEnabled
-        ? taxCalculation.taxableBase.plus(taxCalculation.exemptAmount)
-        : current.items.reduce((sum, item) => sum.plus(item.lineTotal), new Prisma.Decimal(0));
-      itbisAmount = taxCalculation.taxAmount;
-      generalDiscountAmount = taxCalculation.discountAmount;
-      documentDiscountAmount = current.items
-        .reduce(
-          (sum, item) => sum.plus(item.lineDiscountAmount ?? 0),
-          new Prisma.Decimal(0),
-        )
-        .plus(generalDiscountAmount);
-      total = taxCalculation.total;
-      totalProfit = totalCost == null ? null : total.minus(totalCost);
+      totalProfit = hasUnknownCost ? null
+        : (taxCalculation?.taxableBase ?? new Prisma.Decimal(0)).plus(taxCalculation?.exemptAmount ?? 0)
+            .minus(subtotalCost).toDecimalPlaces(2);
     }
 
     return this.prisma
       .$transaction(async (tx) => {
-        if (nextItems) {
+        await tx.$queryRaw`SELECT id FROM "Cotizacion" WHERE company_id = ${companyId}::uuid AND id = ${id}::uuid FOR UPDATE`;
+        const latest = await tx.cotizacion.findFirst({ where: { id, companyId }, select: { updatedAt: true } });
+        if (!latest || latest.updatedAt.getTime() !== current.updatedAt.getTime()) {
+          throw new ConflictException({ code: "QUOTATION_VERSION_CONFLICT",
+            message: "La cotización cambió mientras la editabas. Vuelve a abrirla y revisa los importes antes de guardar." });
+        }
+        if (dto.items && nextItems) {
           await tx.cotizacionItem.deleteMany({ where: { cotizacionId: id } });
         }
-
-        const nextCustomerName = dto.customerName
-          ? dto.customerName.trim()
-          : current.customerName;
-        const nextCustomerPhone = dto.customerPhone
-          ? dto.customerPhone.trim()
-          : current.customerPhone;
-        const nextCustomerPhoneNormalized = normalizePhone(nextCustomerPhone);
-
-        const nextCustomerId = dto.customerId
-          ? dto.customerId
-          : dto.customerPhone
+        const nextCustomerId = dto.customerId || (dto.customerPhone !== undefined
             ? await this.resolveCustomerIdByPhone(tx, {
                 companyId,
                 userId: user.id,
@@ -1126,11 +1172,21 @@ export class CotizacionesService {
                 customerPhone: nextCustomerPhone,
                 customerPhoneNormalized: nextCustomerPhoneNormalized,
               })
-            : current.customerId;
+            : current.customerId);
+        if (nextCustomerId && !await tx.client.findFirst({
+          where: { id: nextCustomerId, companyId, isDeleted: false }, select: { id: true },
+        })) {
+          throw new BadRequestException("Cliente no pertenece a esta empresa.");
+        }
 
         const updated = await tx.cotizacion.update({
           where: { id },
           data: {
+            ...(wholesalePricing ? {
+              priceListId: wholesalePricing.priceListId,
+              priceListNameSnapshot: wholesalePricing.priceListName,
+              priceListManualOverride: wholesalePricing.manualOverride,
+            } : {}),
             customerId: nextCustomerId,
             customerName: nextCustomerName,
             customerPhone: nextCustomerPhone,
@@ -1143,7 +1199,7 @@ export class CotizacionesService {
                 : current.note,
             includeItbis,
             itbisRate,
-            fiscalTaxEnabled: nextItems ? fiscalSettings.taxEnabled : current.fiscalTaxEnabled,
+            fiscalTaxEnabled: nextItems ? taxEnabled : current.fiscalTaxEnabled,
             fiscalPriceMode: nextItems ? defaultPriceMode : current.fiscalPriceMode,
             taxableBase: taxCalculation?.taxableBase ?? current.taxableBase,
             taxAmount: taxCalculation?.taxAmount ?? current.taxAmount,
@@ -1156,43 +1212,14 @@ export class CotizacionesService {
             totalCost,
             total,
             totalProfit,
-            items: nextItems
-              ? {
-                  create: nextItems.map((item, index) => ({
-                    productId: item.productId,
-                    productNameSnapshot: item.productNameSnapshot,
-                    productImageSnapshot: item.productImageSnapshot,
-                    originalUnitPriceSnapshot: item.originalUnitPriceSnapshot,
-                    appliedPriceListId: item.appliedPriceListId,
-                    appliedPriceListNameSnapshot:
-                      item.appliedPriceListNameSnapshot,
-                    appliedPricingRuleId: item.appliedPricingRuleId,
-                    appliedPricingRuleMode: item.appliedPricingRuleMode,
-                    appliedPricingSnapshot: item.appliedPricingSnapshot,
-                    qty: item.qty,
-                    unitCodeSnapshot: item.unitCodeSnapshot,
-                    unitNameSnapshot: item.unitNameSnapshot,
-                    unitSymbolSnapshot: item.unitSymbolSnapshot,
-                    unitPrecisionSnapshot: item.unitPrecisionSnapshot,
-                    unitPrice: item.unitPrice,
-                    costUnitSnapshot: item.costUnitSnapshot,
-                    subtotalCost: item.subtotalCost,
-                    taxTreatment: item.taxTreatment,
-                    taxPriceMode: item.taxPriceMode ?? defaultPriceMode,
-                    grossAmount: realLineValues[index].realGross,
-                    lineDiscountAmount: realLineValues[index].realLineDiscount,
-                    taxableBase: taxCalculation?.lines[index]?.taxableBase ?? new Prisma.Decimal(0),
-                    taxRate: taxCalculation?.lines[index]?.taxRate ?? new Prisma.Decimal(0),
-                    taxAmount: taxCalculation?.lines[index]?.taxAmount ?? new Prisma.Decimal(0),
-                    exemptAmount: taxCalculation?.lines[index]?.exemptAmount ?? item.lineTotal,
-                    taxIncluded: taxCalculation?.lines[index]?.taxIncluded ?? false,
-                    taxExempt: taxCalculation?.lines[index]?.taxExempt ?? true,
-                    lineTotal: taxCalculation?.lines[index]?.lineTotal ?? item.lineTotal,
-                    profit: item.subtotalCost == null
-                      ? null
-                      : (taxCalculation?.lines[index]?.lineTotal ?? item.lineTotal).minus(item.subtotalCost),
-                  })),
-                }
+            items: nextItems && taxCalculation
+              ? dto.items
+                ? { create: nextItems.map((item, index) =>
+                    this.buildQuoteItemData(item, taxCalculation!.lines[index], defaultPriceMode)) }
+                : { update: nextItems.map((item, index) => ({
+                    where: { id: current.items[index].id },
+                    data: this.buildQuoteItemData(item, taxCalculation!.lines[index], defaultPriceMode),
+                  })) }
               : undefined,
           },
           include: this.buildQuoteInclude(),
@@ -1595,6 +1622,52 @@ export class CotizacionesService {
     };
   }
 
+  private buildQuoteItemData(
+    item: Awaited<ReturnType<CotizacionesService["normalizeItems"]>>[number],
+    taxLine: TaxCalculationLineResult,
+    defaultPriceMode: TaxPriceMode,
+  ) {
+    const originalUnitPriceSnapshot = Prisma.Decimal.max(item.originalUnitPriceSnapshot ?? item.unitPrice, item.unitPrice);
+    const grossAmount = item.qty.mul(originalUnitPriceSnapshot).toDecimalPlaces(2);
+    const lineDiscountAmount = Prisma.Decimal.max(0,
+      grossAmount.minus(item.qty.mul(item.unitPrice).toDecimalPlaces(2)));
+    const subtotalCost = item.subtotalCost == null ? null : new Prisma.Decimal(item.subtotalCost).toDecimalPlaces(2);
+    return {
+      productId: item.productId,
+      productSource: item.productSource,
+      sourceProductId: item.sourceProductId,
+      productNameSnapshot: item.productNameSnapshot,
+      productImageSnapshot: item.productImageSnapshot,
+      originalUnitPriceSnapshot,
+      appliedPriceListId: item.appliedPriceListId,
+      appliedPriceListNameSnapshot: item.appliedPriceListNameSnapshot,
+      appliedPricingRuleId: item.appliedPricingRuleId,
+      appliedPricingRuleMode: item.appliedPricingRuleMode,
+      appliedPricingSnapshot: item.appliedPricingSnapshot ?? Prisma.DbNull,
+      qty: item.qty,
+      unitCodeSnapshot: item.unitCodeSnapshot,
+      unitNameSnapshot: item.unitNameSnapshot,
+      unitSymbolSnapshot: item.unitSymbolSnapshot,
+      unitPrecisionSnapshot: item.unitPrecisionSnapshot,
+      unitPrice: item.unitPrice,
+      costUnitSnapshot: item.costUnitSnapshot,
+      subtotalCost,
+      taxTreatment: item.taxTreatment,
+      taxPriceMode: item.taxPriceMode ?? defaultPriceMode,
+      grossAmount,
+      lineDiscountAmount,
+      taxableBase: taxLine.taxableBase,
+      taxRate: taxLine.taxRate,
+      taxAmount: taxLine.taxAmount,
+      exemptAmount: taxLine.exemptAmount,
+      taxIncluded: taxLine.taxIncluded,
+      taxExempt: taxLine.taxExempt,
+      lineTotal: taxLine.lineTotal,
+      profit: subtotalCost == null ? null
+        : taxLine.taxableBase.plus(taxLine.exemptAmount).minus(subtotalCost).toDecimalPlaces(2),
+    };
+  }
+
   private async normalizeItems(companyId: string, items: CreateCotizacionItemDto[]) {
     const productIds = Array.from(
       new Set(
@@ -1641,6 +1714,13 @@ export class CotizacionesService {
     return items.map((item, index) => {
       const qty = new Prisma.Decimal(item.qty);
       const unitPrice = new Prisma.Decimal(item.unitPrice);
+      const rawOriginal = new Prisma.Decimal(item.originalUnitPriceSnapshot ?? item.unitPrice);
+      if (!unitPrice.eq(unitPrice.toDecimalPlaces(2)) || !rawOriginal.eq(rawOriginal.toDecimalPlaces(2))) {
+        throw new BadRequestException({
+          code: "SALE_UNIT_PRICE_PRECISION_UNSUPPORTED",
+          message: `El precio comercial del item #${index + 1} debe expresarse en centavos. Revisa el descuento antes de guardar.`,
+        });
+      }
 
       if (qty.lte(0))
         throw new BadRequestException(
@@ -1671,19 +1751,16 @@ export class CotizacionesService {
 
       const productImageSnapshot =
         product?.imagen ?? item.productImageSnapshot ?? null;
-      const originalUnitPriceSnapshot = product
-        ? new Prisma.Decimal(item.originalUnitPriceSnapshot ?? item.unitPrice)
-        : item.originalUnitPriceSnapshot != null
-          ? new Prisma.Decimal(item.originalUnitPriceSnapshot)
-          : unitPrice;
-      const costUnitSnapshot = product
+      const originalUnitPriceSnapshot = Prisma.Decimal.max(rawOriginal, unitPrice);
+      const rawCostUnitSnapshot = product
         ? new Prisma.Decimal(product.costo)
         : item.costUnitSnapshot != null
           ? new Prisma.Decimal(item.costUnitSnapshot)
           : null;
+      const costUnitSnapshot = rawCostUnitSnapshot?.toDecimalPlaces(2) ?? null;
       const subtotalCost =
-        costUnitSnapshot == null ? null : qty.mul(costUnitSnapshot);
-      const lineTotal = qty.mul(unitPrice);
+        costUnitSnapshot == null ? null : qty.mul(costUnitSnapshot).toDecimalPlaces(2);
+      const lineTotal = qty.mul(unitPrice).toDecimalPlaces(2);
       const profit =
         subtotalCost == null ? null : lineTotal.minus(subtotalCost);
 
@@ -1698,20 +1775,22 @@ export class CotizacionesService {
         productNameSnapshot,
         productImageSnapshot,
         originalUnitPriceSnapshot,
+        manualUnitPriceOverride: item.manualUnitPriceOverride === true,
         appliedPriceListId: item.appliedPriceListId ?? null,
         appliedPriceListNameSnapshot:
           item.appliedPriceListNameSnapshot?.trim() || null,
         appliedPricingRuleId: item.appliedPricingRuleId ?? null,
         appliedPricingRuleMode: item.appliedPricingRuleMode ?? null,
-        appliedPricingSnapshot:
-          item.appliedPriceListId || item.appliedPricingRuleId
+        appliedPricingSnapshot: (
+          item.appliedPriceListId || item.appliedPricingRuleId || item.manualUnitPriceOverride
             ? {
+                ...(item.manualUnitPriceOverride === true ? { manualUnitPriceOverride: true } : {}),
                 priceListId: item.appliedPriceListId ?? null,
                 priceListName: item.appliedPriceListNameSnapshot ?? null,
                 ruleId: item.appliedPricingRuleId ?? null,
                 ruleMode: item.appliedPricingRuleMode ?? null,
               }
-            : undefined,
+            : undefined) as Prisma.InputJsonValue | undefined,
         qty,
         ...unitSnapshotFields(product?.unitOfMeasure ?? DEFAULT_UNIT_OF_MEASURE),
         unitPrice,
@@ -1750,7 +1829,7 @@ export class CotizacionesService {
     companyId: string,
     user: TenantUser,
     customerId: string | null,
-    dto: CreateCotizacionDto,
+    dto: Pick<CreateCotizacionDto, "items" | "priceListId" | "priceListManualOverride">,
     items: Awaited<ReturnType<CotizacionesService["normalizeItems"]>>,
   ) {
     if (!this.priceLists) {
@@ -1758,7 +1837,7 @@ export class CotizacionesService {
         Boolean(dto.priceListId) ||
         dto.priceListManualOverride === true ||
         dto.items.some(
-          (item) => item.appliedPriceListId || item.appliedPricingRuleId,
+          (item) => item.appliedPriceListId || item.appliedPricingRuleId || item.manualUnitPriceOverride,
         );
       if (hasWholesalePayload) {
         throw new BadRequestException(
@@ -1783,6 +1862,7 @@ export class CotizacionesService {
         productId: item.productId,
         quantity: item.qty,
         unitPrice: item.unitPrice,
+        manualUnitPriceOverride: item.manualUnitPriceOverride,
         appliedPriceListId: item.appliedPriceListId,
         appliedPricingRuleId: item.appliedPricingRuleId,
       })),

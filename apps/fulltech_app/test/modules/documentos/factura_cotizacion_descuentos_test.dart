@@ -16,6 +16,36 @@ import 'package:daleventa_pos/modules/ventas/utils/sales_pdf_service.dart';
 /// (misma plantilla y mismos importes) y que con impuestos OFF no aparezca
 /// terminología fiscal en el PDF.
 void main() {
+  for (final mode in ['', 'NO_TAX']) {
+    test('PDF calcula modo ausente y NO_TAX de forma distinta: $mode', () {
+      final noTax = mode == 'NO_TAX';
+      final quote = _fiscalQuote().copyWith(
+        includeItbis: !noTax, taxableBase: noTax ? 0 : 1000,
+        taxAmount: noTax ? 0 : 180, exemptAmount: noTax ? 1000 : 0,
+        totalSnapshot: noTax ? 1000 : 1180,
+        items: [CotizacionItem(productId: 'local', nombre: 'Sintético', imageUrl: null,
+          qty: 1, unitPrice: 1000, taxPriceMode: mode)],
+      );
+      final data = buildCotizacionPdfViewData(cotizacion: quote, company: _company());
+      expect(data.lines.single.taxAmount, noTax ? 0 : 180);
+      expect(data.lines.single.exemptAmount, noTax ? 1000 : 0);
+      expect(data.lines.single.total, noTax ? 1000 : 1180);
+      expect(data.lines.single.taxLabel, noTax ? 'Exento' : 'Gravado + ITBIS');
+    });
+  }
+
+  test('PDF preserva importes fiscales históricos aunque el modo local heredado sea NO_TAX', () {
+    final original = _fiscalQuote();
+    final quote = original.copyWith(items: [original.items.single.copyWith(
+      taxPriceMode: 'NO_TAX', lineTotalSnapshot: 1180,
+    )]);
+    final data = buildCotizacionPdfViewData(cotizacion: quote, company: _company());
+    expect(data.lines.single.taxAmount, 180);
+    expect(data.lines.single.taxableBase, 1000);
+    expect(data.lines.single.total, 1180);
+    expect(data.totals.total, 1180);
+  });
+
   setUpAll(() async {
     await initializeDateFormatting('es_DO');
   });

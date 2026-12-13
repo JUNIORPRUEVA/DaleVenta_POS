@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 /// Repositorio fake que NO toca la red. Controlable para simular operaciones
 /// async en vuelo (Completers).
 class _FakeCashRepository implements CashRepository {
+  @override
+  Future<ActiveCashSession?> reconcilePendingOpenings() async => null;
   Future<ActiveCashSession> Function()? openSessionOverride;
   Future<CashGateState> Function()? stateOverride;
   Future<CashSummaryModel> Function()? summaryOverride;

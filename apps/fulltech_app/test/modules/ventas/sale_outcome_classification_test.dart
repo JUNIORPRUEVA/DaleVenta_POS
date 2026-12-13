@@ -40,8 +40,14 @@ void main() {
       for (final code in const [
         'ECF_SALE_NOT_READY',
         'ECF_EMISSION_CONTRACT_BLOCKED',
+        'ECF_SALE_TOTALS_MISMATCH',
+        'ECF_LINE_AMOUNT_NOT_REPRESENTABLE',
+        'ECF_QUANTITY_PRECISION_UNSUPPORTED',
         'ECF_SEQUENCE_EXPIRY_MISMATCH',
         'ECF_NORMAL_SALES_DISABLED',
+        'SOURCE_QUOTATION_ALREADY_INVOICED',
+        'SOURCE_QUOTATION_CHANGED',
+        'SOURCE_QUOTATION_TOTALS_MISMATCH',
       ]) {
         expect(
           classify(409, {'code': code, 'errorCode': code}),

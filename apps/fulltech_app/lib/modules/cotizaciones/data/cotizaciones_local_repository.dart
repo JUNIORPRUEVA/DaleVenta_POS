@@ -13,7 +13,7 @@ final cotizacionesLocalRepositoryProvider =
 
 class CotizacionesLocalRepository {
   static const _dbName = 'cotizaciones_local.db';
-  static const _dbVersion = 7;
+  static const _dbVersion = 9;
   static const _tableCotizaciones = 'cotizaciones';
   static const _tableItems = 'cotizacion_items';
 
@@ -75,6 +75,7 @@ class CotizacionesLocalRepository {
             nombre TEXT NOT NULL,
             image_url TEXT,
             original_unit_price REAL,
+            manual_unit_price_override INTEGER NOT NULL DEFAULT 0,
             cost_unit REAL,
             external_cost_unit REAL,
             subtotal_cost_snapshot REAL,
@@ -85,6 +86,7 @@ class CotizacionesLocalRepository {
             line_discount_amount REAL NOT NULL DEFAULT 0,
             taxable_base REAL NOT NULL DEFAULT 0,
             tax_rate REAL NOT NULL DEFAULT 0,
+            tax_rate_inherited INTEGER,
             tax_amount REAL NOT NULL DEFAULT 0,
             exempt_amount REAL NOT NULL DEFAULT 0,
             line_total REAL,
@@ -221,6 +223,22 @@ class CotizacionesLocalRepository {
         }
         if (oldVersion < 7) {
           await _addTenantColumnsAndQuarantineLegacy(db);
+        }
+        if (oldVersion < 8) {
+          await _addColumnIfMissing(
+            db,
+            tableName: _tableItems,
+            columnName: 'manual_unit_price_override',
+            definition: 'INTEGER NOT NULL DEFAULT 0',
+          );
+        }
+        if (oldVersion < 9) {
+          await _addColumnIfMissing(
+            db,
+            tableName: _tableItems,
+            columnName: 'tax_rate_inherited',
+            definition: 'INTEGER',
+          );
         }
       },
       onOpen: (db) async {
@@ -550,6 +568,7 @@ class CotizacionesLocalRepository {
           'nombre': item.nombre,
           'image_url': item.imageUrl,
           'original_unit_price': item.originalUnitPrice,
+          'manual_unit_price_override': item.manualUnitPriceOverride ? 1 : 0,
           'cost_unit': item.costUnit,
           'external_cost_unit': item.externalCostUnit,
           'subtotal_cost_snapshot': item.subtotalCostSnapshot,
@@ -560,6 +579,9 @@ class CotizacionesLocalRepository {
           'line_discount_amount': item.lineDiscountAmount,
           'taxable_base': item.taxableBase,
           'tax_rate': item.taxRate,
+          'tax_rate_inherited': item.taxRateInherited == null
+              ? null
+              : (item.taxRateInherited! ? 1 : 0),
           'tax_amount': item.taxAmount,
           'exempt_amount': item.exemptAmount,
           'line_total': item.lineTotalSnapshot,
@@ -627,6 +649,8 @@ class CotizacionesLocalRepository {
               sourceProductId: itemRow['source_product_id']?.toString(),
               nombre: (itemRow['nombre'] ?? '').toString(),
               imageUrl: itemRow['image_url']?.toString(),
+              manualUnitPriceOverride:
+                  itemRow['manual_unit_price_override'] == 1,
               originalUnitPrice: (itemRow['original_unit_price'] as num?)
                   ?.toDouble(),
               costUnit: (itemRow['cost_unit'] as num?)?.toDouble(),
@@ -636,12 +660,15 @@ class CotizacionesLocalRepository {
                   ?.toDouble(),
               profitSnapshot: (itemRow['profit_snapshot'] as num?)?.toDouble(),
               taxTreatment: (itemRow['tax_treatment'] ?? 'INHERIT').toString(),
-              taxPriceMode: (itemRow['tax_price_mode'] ?? 'NO_TAX').toString(),
+              taxPriceMode: (itemRow['tax_price_mode'] ?? '').toString(),
               grossAmount: (itemRow['gross_amount'] as num?)?.toDouble() ?? 0,
               lineDiscountAmount:
                   (itemRow['line_discount_amount'] as num?)?.toDouble() ?? 0,
               taxableBase: (itemRow['taxable_base'] as num?)?.toDouble() ?? 0,
               taxRate: (itemRow['tax_rate'] as num?)?.toDouble() ?? 0,
+              taxRateInherited: itemRow['tax_rate_inherited'] == null
+                  ? null
+                  : itemRow['tax_rate_inherited'] == 1,
               taxAmount: (itemRow['tax_amount'] as num?)?.toDouble() ?? 0,
               exemptAmount: (itemRow['exempt_amount'] as num?)?.toDouble() ?? 0,
               lineTotalSnapshot: (itemRow['line_total'] as num?)?.toDouble(),

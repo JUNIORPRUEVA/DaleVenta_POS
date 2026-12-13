@@ -6,12 +6,38 @@ import 'package:daleventa_pos/modules/ventas/sales_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Facturación conserva tasa cero explícita al construir y sincronizar el producto', () {
+    final inherited = buildBillingItemFromProduct(_product(taxTreatment: 'TAXABLE', taxPriceMode: 'TAX_ADDED'));
+    expect(inherited.inheritsTaxRate, isTrue);
+    final zero = syncBillingItemFiscalFromProduct(inherited,
+      _product(taxTreatment: 'TAXABLE', taxRate: 0, taxPriceMode: 'TAX_ADDED'));
+    expect(zero.effectiveTaxRate, 0);
+    expect(zero.toCreateDto()['taxRate'], 0);
+    expect(_previewFor(zero).taxAmount, 0);
+    expect(_previewFor(zero).finalAmount, 2500);
+  });
+  test('el producto distingue NO_TAX explícito de herencia y permite volver a heredar', () {
+    final inherited = buildBillingItemFromProduct(_product(taxTreatment: 'INHERIT'));
+    expect(inherited.taxPriceMode, '');
+    expect(inherited.toCreateDto().containsKey('taxPriceMode'), isFalse);
+    expect(_previewFor(inherited).taxAmount, 450);
+    final exempt = syncBillingItemFiscalFromProduct(inherited,
+      _product(taxTreatment: 'INHERIT', taxPriceMode: 'NO_TAX'));
+    expect(exempt.taxPriceMode, 'NO_TAX');
+    expect(exempt.toCreateDto()['taxPriceMode'], 'NO_TAX');
+    expect(_previewFor(exempt).taxAmount, 0);
+    expect(_previewFor(exempt).exemptAmount, 2500);
+    final restored = syncBillingItemFiscalFromProduct(exempt, _product(taxTreatment: 'INHERIT'));
+    expect(restored.taxPriceMode, '');
+    expect(_previewFor(restored).taxAmount, 450);
+  });
+
   test('Facturacion crea lineas con fiscalidad del producto vigente', () {
     final item = buildBillingItemFromProduct(_product(taxTreatment: 'EXEMPT'));
 
     expect(item.taxTreatment, 'EXEMPT');
     expect(item.taxRate, 0);
-    expect(item.taxPriceMode, 'NO_TAX');
+    expect(item.taxPriceMode, '');
 
     final preview = _previewFor(item);
     expect(preview.taxAmount, 0);
@@ -34,7 +60,7 @@ void main() {
 
     expect(updated.taxTreatment, 'EXEMPT');
     expect(updated.taxRate, 0);
-    expect(updated.taxPriceMode, 'NO_TAX');
+    expect(updated.taxPriceMode, '');
 
     final preview = _previewFor(updated);
     expect(preview.taxAmount, 0);
@@ -706,7 +732,7 @@ ProductTaxPreview _previewFor(CotizacionItem item) {
     companyPricesIncludeTax: false,
     companyDefaultTaxRate: 0.18,
     taxTreatment: item.taxTreatment,
-    taxRate: item.taxRate > 0 ? item.taxRate : null,
+    taxRate: item.effectiveTaxRate,
     taxPriceMode: item.taxPriceMode,
   );
 }

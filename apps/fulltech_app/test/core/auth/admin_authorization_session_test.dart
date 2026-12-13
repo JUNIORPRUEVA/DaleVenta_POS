@@ -6,6 +6,261 @@ import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/models/user_model.dart';
 
 void main() {
+  test(
+    'manual list and discount grants coexist until their actual document write',
+    () {
+      final container = _authorizedContainer();
+      addTearDown(container.dispose);
+      final controller = container.read(adminAuthorizationProvider.notifier);
+      controller.authorizeAction(
+        const Duration(minutes: 10),
+        'list-pin',
+        permissionName: 'selectManualPriceList',
+      );
+      controller.authorizeAction(
+        const Duration(minutes: 10),
+        'discount-pin',
+        permissionName: 'applyDiscounts',
+      );
+      controller.authorizeAction(
+        const Duration(minutes: 10),
+        'quotes-pin',
+        permissionName: 'viewQuotes',
+      );
+      expect(
+        controller.hasActionAuthorizationFor('selectManualPriceList'),
+        isTrue,
+      );
+      expect(controller.hasActionAuthorizationFor('applyDiscounts'), isTrue);
+      expect(
+        controller.tokensForRequest(
+          '/api/price-lists/resolve-line',
+          method: 'POST',
+        ),
+        ['quotes-pin'],
+      );
+      expect(
+        controller.consumableTokensForRequest(
+          '/api/price-lists/resolve-line',
+          method: 'POST',
+        ),
+        isEmpty,
+      );
+      expect(
+        controller.consumableTokensForRequest(
+          '/api/cotizaciones',
+          method: 'GET',
+        ),
+        isEmpty,
+      );
+      expect(
+        controller.tokensForRequest('/api/cotizaciones', method: 'POST'),
+        containsAll(['list-pin', 'discount-pin', 'quotes-pin']),
+      );
+      controller.consumeSentActionAuthorizations(['list-pin', 'discount-pin']);
+      expect(
+        controller.hasActionAuthorizationFor('selectManualPriceList'),
+        isFalse,
+      );
+      expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+      expect(controller.hasActionAuthorizationFor('viewQuotes'), isTrue);
+    },
+  );
+
+  test('a late response cannot consume a newer PIN or another scope', () {
+    final container = _authorizedContainer();
+    addTearDown(container.dispose);
+    final controller = container.read(adminAuthorizationProvider.notifier);
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'old-pin',
+      permissionName: 'applyDiscounts',
+    );
+    final sent = controller.consumableTokensForRequest(
+      '/sales',
+      method: 'POST',
+    );
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'new-pin',
+      permissionName: 'applyDiscounts',
+    );
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'list-pin',
+      permissionName: 'selectManualPriceList',
+    );
+    controller.consumeSentActionAuthorizations(sent);
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isTrue);
+    expect(
+      controller.hasActionAuthorizationFor('selectManualPriceList'),
+      isTrue,
+    );
+    controller.consumeActionAuthorization(permissionName: 'applyDiscounts');
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+    expect(
+      controller.hasActionAuthorizationFor('selectManualPriceList'),
+      isTrue,
+    );
+  });
+
+  test('scope expiry and route grants remain independent', () {
+    var now = DateTime(2026, 12, 12, 10);
+    final container = _authorizedContainer(
+      overrides: [adminAuthorizationNowProvider.overrideWithValue(() => now)],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(adminAuthorizationProvider.notifier);
+    controller.authorizeRoute(
+      const Duration(minutes: 15),
+      'route-pin',
+      '/ventas/lista',
+    );
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'list-pin',
+      permissionName: 'selectManualPriceList',
+    );
+    controller.authorizeAction(
+      const Duration(minutes: 1),
+      'discount-pin',
+      permissionName: 'applyDiscounts',
+    );
+    expect(controller.isAuthorizedForRoute('/ventas/lista'), isTrue);
+    now = now.add(const Duration(minutes: 2));
+    controller.clearIfExpired();
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+    expect(
+      controller.hasActionAuthorizationFor('selectManualPriceList'),
+      isTrue,
+    );
+    expect(controller.isAuthorizedForRoute('/ventas/lista'), isTrue);
+    controller.consumeSentActionAuthorizations(['list-pin']);
+    expect(controller.isAuthorizedForRoute('/ventas/lista'), isTrue);
+    controller.clearIfInvalidForLocation('/cotizaciones');
+    expect(controller.isAuthorizedForRoute('/ventas/lista'), isFalse);
+  });
+  test(
+    'discount action survives lookups and only attaches to document writes',
+    () {
+      final container = _authorizedContainer();
+      addTearDown(container.dispose);
+      final controller = container.read(adminAuthorizationProvider.notifier);
+      controller.authorizeAction(
+        const Duration(minutes: 10),
+        'token-discount',
+        permissionName: 'applyDiscounts',
+      );
+
+      expect(controller.hasActionAuthorizationFor('applyDiscounts'), isTrue);
+      expect(controller.hasActionAuthorizationFor('viewQuotes'), isFalse);
+      for (final path in ['/sales', '/api/sales', '/cotizaciones']) {
+        expect(controller.tokenForRequest(path, method: 'GET'), isNull);
+        expect(controller.tokenForRequest(path), isNull);
+      }
+      expect(
+        controller.tokenForRequest('/api/price-lists/resolve', method: 'POST'),
+        isNull,
+      );
+      expect(
+        controller.tokenForRequest(
+          '/api/cotizaciones/ai/analyze',
+          method: 'POST',
+        ),
+        isNull,
+      );
+      expect(controller.hasActionAuthorizationFor('applyDiscounts'), isTrue);
+      for (final path in [
+        '/sales',
+        '/api/sales/',
+        '/cotizaciones',
+        'https://example.invalid/api/cotizaciones?dry=false',
+      ]) {
+        expect(
+          controller.tokenForRequest(path, method: 'POST'),
+          'token-discount',
+        );
+      }
+      const quotePath =
+          '/api/cotizaciones/12345678-1234-4234-9234-123456789abc';
+      for (final method in ['PUT', 'PATCH']) {
+        expect(
+          controller.tokenForRequest(quotePath, method: method),
+          'token-discount',
+        );
+      }
+      for (final path in [
+        '/api/cotizaciones/ai',
+        '/api/cotizaciones/not-a-uuid',
+        '$quotePath/items',
+        '/another/api/sales',
+      ]) {
+        expect(controller.tokenForRequest(path, method: 'PATCH'), isNull);
+      }
+      expect(controller.tokenForRequest(quotePath, method: 'DELETE'), isNull);
+      expect(
+        controller.tokenForRequest('/sales/return', method: 'POST'),
+        isNull,
+      );
+
+      controller.consumeActionAuthorization();
+      expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+      expect(controller.tokenForRequest('/sales', method: 'POST'), isNull);
+    },
+  );
+
+  test('discount action expires and is invalidated for another principal', () {
+    var now = DateTime(2026, 12, 12, 10);
+    final container = _authorizedContainer(
+      overrides: [adminAuthorizationNowProvider.overrideWithValue(() => now)],
+    );
+    addTearDown(container.dispose);
+    final controller = container.read(adminAuthorizationProvider.notifier);
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'token-discount',
+      permissionName: 'applyDiscounts',
+    );
+    now = now.add(const Duration(minutes: 10));
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+    expect(controller.tokenForRequest('/sales', method: 'POST'), isNull);
+
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'token-next',
+      permissionName: 'applyDiscounts',
+    );
+    container
+        .read(authStateProvider.notifier)
+        .setUser(_user(companyId: 'company-b'), persistSnapshot: false);
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+    expect(controller.tokenForRequest('/sales', method: 'POST'), isNull);
+  });
+
+  test('manual list scope waits for a document request', () {
+    final container = _authorizedContainer();
+    addTearDown(container.dispose);
+    final controller = container.read(adminAuthorizationProvider.notifier);
+    controller.authorizeAction(
+      const Duration(minutes: 10),
+      'token-price-list',
+      permissionName: 'selectManualPriceList',
+    );
+    expect(
+      controller.tokenForRequest('/api/price-lists/resolve', method: 'POST'),
+      isNull,
+    );
+    expect(
+      controller.hasActionAuthorizationFor('selectManualPriceList'),
+      isTrue,
+    );
+    expect(
+      controller.tokenForRequest('/sales', method: 'POST'),
+      'token-price-list',
+    );
+    expect(controller.hasActionAuthorizationFor('applyDiscounts'), isFalse);
+  });
+
   test('action authorization is single use', () {
     final container = _authorizedContainer();
     addTearDown(container.dispose);

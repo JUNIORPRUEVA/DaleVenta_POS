@@ -172,6 +172,16 @@ export type DosaEcfRequestBody = {
     totales: DosaEcfTotales;
   };
   detallesItems: DosaEcfItem[];
+  descuentosORecargos?: {
+    descuentoORecargo: Array<{
+      numeroLinea: number;
+      tipoAjuste: "D";
+      descripcionDescuentooRecargo: string;
+      tipoValor: "$";
+      montoDescuentooRecargo: string;
+      indicadorFacturacionDescuentooRecargo: 0 | 1 | 2 | 3 | 4;
+    }>;
+  };
   informacionReferencia?: DosaEcfReferencia;
 };
 

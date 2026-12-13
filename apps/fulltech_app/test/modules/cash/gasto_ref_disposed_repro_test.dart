@@ -33,6 +33,8 @@ UserModel _adminUser() => UserModel(
 
 /// Repositorio fake que NO toca la red.
 class _FakeCashRepository implements CashRepository {
+  @override
+  Future<ActiveCashSession?> reconcilePendingOpenings() async => null;
   int addMovementCalls = 0;
 
   @override

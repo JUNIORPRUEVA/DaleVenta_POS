@@ -77,6 +77,34 @@ export class CashService {
     );
   }
 
+  /** Read-only evidence for the original opening; never resolves by another user's shift. */
+  async reconcileOpening(user: RequestUser, clientSessionId: string, openingAmount: number) {
+    const companyId = requireTenant(user);
+    if (!this.validUuidOrNull(clientSessionId) || !Number.isFinite(openingAmount) || openingAmount < 0) {
+      throw new BadRequestException("La apertura necesita identidad e importe originales válidos.");
+    }
+    const session = await this.prisma.cashSession.findFirst({ where: {
+      id: clientSessionId, companyId, openedByUserId: user.id,
+    } });
+    const active = await this.prisma.cashSession.findMany({ where: {
+      companyId, openedByUserId: user.id, status: "OPEN", closedAt: null,
+    }, take: 2, orderBy: { openedAt: "desc" } });
+    if(active.length > 1) {
+      return {clientSessionId,companyId,userId:user.id,status:"REQUIRES_REVIEW",matchesExpected:false,currentSession:null};
+    }
+    const currentSession=active.length===1?this.mapActiveSession(active[0]):null;
+    if (!session) {
+      return { clientSessionId, companyId, userId: user.id, status: "NOT_FOUND", matchesExpected: false,
+        currentSession };
+    }
+    const matches = session.initialAmount.equals(new Prisma.Decimal(openingAmount));
+    const changedOpen=session.status==="OPEN" && (session.closedAt!=null || active.length!==1 || active[0].id!==session.id);
+    const status = !matches ? "MISMATCH" : changedOpen ? "UNKNOWN" : session.status === "OPEN" && session.closedAt == null
+      ? "CONFIRMED_OPEN" : session.status === "CLOSED" && session.closedAt != null ? "CONFIRMED_CLOSED" : "UNKNOWN";
+    return { clientSessionId, companyId, userId: user.id, status, matchesExpected: matches,
+      openingAmount: this.toNumber(session.initialAmount), session: this.mapActiveSession(session), closedAt: session.closedAt, currentSession };
+  }
+
   private businessDate(date = new Date()) {
     return currentBusinessDay(date);
   }

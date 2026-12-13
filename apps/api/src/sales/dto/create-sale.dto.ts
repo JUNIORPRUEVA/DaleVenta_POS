@@ -16,6 +16,10 @@ import {
 } from "class-validator";
 
 export class CreateSaleItemDto {
+  @IsOptional()
+  @IsBoolean()
+  manualUnitPriceOverride?: boolean;
+
   /** Declaración del vendedor para partidas sin producto de catálogo. */
   @IsOptional()
   @IsIn(["PRODUCT", "SERVICE"])

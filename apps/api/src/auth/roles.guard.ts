@@ -6,7 +6,7 @@ import {
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Reflector } from "@nestjs/core";
-import { PERMISSIONS_KEY, ROLES_KEY } from "./roles.decorator";
+import { ITEM_FLAG_PERMISSION_KEY, PERMISSIONS_KEY, ROLES_KEY } from "./roles.decorator";
 import { CompanyMemberStatus, Role } from "@prisma/client";
 import jwt from "jsonwebtoken";
 import { normalizeJwtSecret } from "./jwt.util";
@@ -37,6 +37,9 @@ export class RolesGuard implements CanActivate {
       [context.getHandler(), context.getClass()],
     );
     const request = context.switchToHttp().getRequest();
+    const conditional = this.reflector.getAllAndOverride<{ permission: string; flag: string }>(
+      ITEM_FLAG_PERMISSION_KEY, [context.getHandler(), context.getClass()],
+    );
     const user = request.user as
       | {
           id?: string;
@@ -47,6 +50,25 @@ export class RolesGuard implements CanActivate {
           authorizedPermissions?: string[];
         }
       | undefined;
+    if (this.hasValidAdminAuthorization(request, user, ["selectManualPriceList"])) {
+      this.markPermissionAuthorization(user, ["selectManualPriceList"]);
+    }
+    if (conditional && Array.isArray(request.body?.items) &&
+        request.body.items.some((item: unknown) => item !== null && typeof item === "object" &&
+          (item as Record<string, unknown>)[conditional.flag] === true)) {
+      const permissions = [conditional.permission];
+      if (this.normalizeRole(user?.role) !== Role.ADMIN) {
+        const granted = await this.hasAnyUserPermission(user, permissions);
+        const authorized = granted || this.hasValidAdminAuthorization(request, user, permissions);
+        if (!authorized) {
+          if (!await this.isOwnedConfirmedSaleReplay(request, user)) {
+            throw new ForbiddenException("No tienes permiso para esta acción.");
+          }
+        } else {
+          this.markPermissionAuthorization(user, permissions);
+        }
+      }
+    }
     if (
       (!requiredRoles || requiredRoles.length === 0) &&
       (!requiredPermissions || requiredPermissions.length === 0)
@@ -70,14 +92,11 @@ export class RolesGuard implements CanActivate {
         this.markPermissionAuthorization(user, requiredPermissions);
         return true;
       }
-      const adminAuthorized = this.hasValidAdminAuthorization(
-        request,
-        user,
-        requiredPermissions,
-      );
-      if (adminAuthorized) {
+      const verifiedPermissions = requiredPermissions.filter(permission =>
+        this.hasValidAdminAuthorization(request, user, [permission]));
+      if (verifiedPermissions.length > 0) {
         this.markAdminAuthorization(request, user);
-        this.markPermissionAuthorization(user, requiredPermissions);
+        this.markPermissionAuthorization(user, verifiedPermissions);
         return true;
       }
     }
@@ -165,25 +184,24 @@ export class RolesGuard implements CanActivate {
     user?: { id?: string; companyId?: string | null },
     requiredPermissions: string[] = [],
   ) {
-    const raw = request.headers?.["x-admin-authorization"];
-    const token = Array.isArray(raw) ? raw[0] : raw;
+    const tokens = this.authorizationTokens(request.headers);
     const requested = requiredPermissions
       .map((permission) => permission.trim())
       .filter((permission) => permission.length > 0);
     if (
       !user?.id ||
       !user.companyId ||
-      typeof token !== "string" ||
-      !token ||
+      tokens.length === 0 ||
       requested.length === 0
     ) {
       return false;
     }
-    try {
-      const secret =
+    const secret =
         normalizeJwtSecret(this.config.get<string>("JWT_SECRET")) ??
         "change-me";
-      const payload = jwt.verify(token, secret) as {
+    return tokens.some(token => {
+      try {
+        const payload = jwt.verify(token, secret) as {
         sub?: string;
         companyId?: string;
         tokenType?: string;
@@ -194,15 +212,55 @@ export class RolesGuard implements CanActivate {
             .map((permission) => `${permission}`.trim())
             .filter((permission) => permission.length > 0)
         : [];
-      return (
+        return (
         payload.tokenType === "admin-authorization" &&
         payload.sub === user.id &&
         payload.companyId === user.companyId &&
         requested.some((permission) => tokenPermissions.includes(permission))
-      );
-    } catch {
-      return false;
+        );
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  private authorizationTokens(headers?: Record<string, unknown>): string[] {
+    const legacy = headers?.["x-admin-authorization"];
+    const bundle = headers?.["x-admin-authorizations"];
+    const validToken = (value: unknown): value is string =>
+      typeof value === "string" && value.length > 0 && value.length <= 4096;
+    if (legacy !== undefined && !validToken(legacy)) return [];
+    let tokens: string[] = legacy === undefined ? [] : [legacy as string];
+    if (bundle !== undefined) {
+      if (typeof bundle !== "string" || bundle.length > 32768) return [];
+      try {
+        const values: unknown = JSON.parse(bundle);
+        if (!Array.isArray(values) || values.length > 8 || !values.every(validToken)) return [];
+        tokens = [...tokens, ...values];
+      } catch {
+        return [];
+      }
     }
+    const unique = [...new Set(tokens)];
+    return unique.length <= 8 ? unique : [];
+  }
+
+  private async isOwnedConfirmedSaleReplay(
+    request: { method?: string; originalUrl?: string; url?: string; body?: { clientRequestId?: unknown } },
+    user?: { id?: string; companyId?: string | null },
+  ): Promise<boolean> {
+    const path = (request.originalUrl ?? request.url ?? "").split("?")[0];
+    const requestId = request.body?.clientRequestId;
+    if (request.method !== "POST" || !/^\/(?:api\/)?sales\/?$/.test(path) ||
+        !user?.id || !user.companyId || typeof requestId !== "string" ||
+        !requestId.trim() || requestId.trim().length > 128) return false;
+    const existing = await this.prisma.sale.findFirst({
+      where: { companyId: user.companyId, clientRequestId: requestId.trim(), userId: user.id },
+      select: { id: true },
+    });
+    // This is only permission to reach the service's immutable replay checks.
+    // No write permission is granted when the original row disappears.
+    return Boolean(existing);
   }
 
   private markAdminAuthorization(

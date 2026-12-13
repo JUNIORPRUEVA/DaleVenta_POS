@@ -29,6 +29,7 @@
  */
 
 import type { EcfDocumentType } from "../../fiscal-core/ecf-fiscal-document";
+import { Prisma } from "@prisma/client";
 import { DOSA_UNIDAD_MEDIDA_CODES } from "./dosa-ecf.mapper";
 
 /** Códigos estables de bloqueo de la barrera. */
@@ -72,7 +73,7 @@ export type DosaBarrierContext = {
   draftBody?: unknown;
 };
 
-const BODY_KEYS = ["encabezado", "detallesItems", "informacionReferencia"] as const;
+const BODY_KEYS = ["encabezado", "detallesItems", "informacionReferencia", "descuentosORecargos"] as const;
 const HEADER_KEYS = [
   "version",
   "idDoc",
@@ -210,6 +211,7 @@ export function assessDosaDocumentBarrier(
 
   const seenLines = new Set<number>();
   let lineSumCents = 0;
+  const lineBases = new Map<number, number>();
   for (const [index, raw] of items.entries()) {
     const label = `#${index + 1}`;
     if (!isPlainObject(raw)) {
@@ -269,8 +271,10 @@ export function assessDosaDocumentBarrier(
       block(`${DOSA_BARRIER_BLOCKED.itemInvalid}:${label}:CANTIDAD`);
     }
 
-    const precio = cents(raw["precioUnitarioItem"]);
-    if (precio === null || precio < 0) {
+    const priceText = raw["precioUnitarioItem"];
+    const precio = typeof priceText === "string" && /^\d+(\.\d{1,4})?$/.test(priceText.trim())
+      ? new Prisma.Decimal(priceText.trim()) : null;
+    if (precio === null || !precio.isFinite() || precio.lt(0)) {
       block(`${DOSA_BARRIER_BLOCKED.itemInvalid}:${label}:PRECIO_UNITARIO`);
     }
 
@@ -279,6 +283,43 @@ export function assessDosaDocumentBarrier(
       block(`${DOSA_BARRIER_BLOCKED.itemInvalid}:${label}:MONTO_ITEM`);
     } else {
       lineSumCents += monto;
+      if (typeof indicadorFacturacion === "number") {
+        lineBases.set(indicadorFacturacion, (lineBases.get(indicadorFacturacion) ?? 0) + monto);
+      }
+      if (cantidad !== null && precio !== null &&
+          !precio.mul(new Prisma.Decimal(cantidad).div(100)).toDecimalPlaces(2).eq(new Prisma.Decimal(monto).div(100))) {
+        block(`${DOSA_BARRIER_BLOCKED.itemInvalid}:${label}:IMPORTE_NO_COINCIDE`);
+      }
+    }
+  }
+
+  // Documented discounts reduce only the stated tax category, never the line gross.
+  let discountCents = 0;
+  const discountBlock = body["descuentosORecargos"];
+  if (discountBlock !== undefined) {
+    if (!isPlainObject(discountBlock) || onlyKeys(discountBlock, ["descuentoORecargo"]).length ||
+        !Array.isArray(discountBlock["descuentoORecargo"])) {
+      block(`${DOSA_BARRIER_BLOCKED.unexpectedShape}:DESCUENTOS`);
+    } else {
+      const seenDiscounts = new Set<number>();
+      for (const adjustment of discountBlock["descuentoORecargo"]) {
+        if (!isPlainObject(adjustment)) { block(`${DOSA_BARRIER_BLOCKED.totalsIncoherent}:DESCUENTO_INVALIDO`); continue; }
+        const amount = cents(adjustment["montoDescuentooRecargo"]);
+        const indicator = adjustment["indicadorFacturacionDescuentooRecargo"];
+        const number = adjustment["numeroLinea"];
+        if (onlyKeys(adjustment, ["numeroLinea", "tipoAjuste", "descripcionDescuentooRecargo", "tipoValor", "montoDescuentooRecargo", "indicadorFacturacionDescuentooRecargo"]).length ||
+            adjustment["tipoAjuste"] !== "D" || adjustment["tipoValor"] !== "$" ||
+            typeof number !== "number" || !Number.isInteger(number) || number < 1 || seenDiscounts.has(number) ||
+            typeof indicator !== "number" || ![1, 2, 3, 4].includes(indicator) ||
+            amount === null || amount <= 0 || amount > (lineBases.get(indicator) ?? 0) ||
+            (adjustment["descripcionDescuentooRecargo"] !== undefined &&
+              (typeof adjustment["descripcionDescuentooRecargo"] !== "string" || adjustment["descripcionDescuentooRecargo"].length > 45))) {
+          block(`${DOSA_BARRIER_BLOCKED.totalsIncoherent}:DESCUENTO_INVALIDO`); continue;
+        }
+        seenDiscounts.add(number);
+        lineBases.set(indicator, (lineBases.get(indicator) ?? 0) - amount);
+        discountCents += amount;
+      }
     }
   }
 
@@ -326,8 +367,13 @@ export function assessDosaDocumentBarrier(
     block(`${DOSA_BARRIER_BLOCKED.totalsIncoherent}:GRAVADO_I1`);
   }
 
-  if (lineSumCents !== montoGravadoTotal + montoExento) {
+  if (lineSumCents - discountCents !== montoGravadoTotal + montoExento) {
     block(`${DOSA_BARRIER_BLOCKED.totalsIncoherent}:SUMA_LINEAS`);
+  }
+  for (const [indicator, field] of [[1, "MontoGravadoI1"], [2, "MontoGravadoI2"], [3, "MontoGravadoI3"], [4, "MontoExento"]] as const) {
+    if ((lineBases.get(indicator) ?? 0) !== (totales[field] === undefined ? 0 : cents(totales[field]))) {
+      block(`${DOSA_BARRIER_BLOCKED.totalsIncoherent}:${field}`);
+    }
   }
 
   if (montoTotal !== montoGravadoTotal + montoExento + totalItbis) {

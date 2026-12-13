@@ -1,9 +1,11 @@
 import {
   Body,
+  BadRequestException,
   Controller,
   Get,
   Param,
   Post,
+  ParseUUIDPipe,
   Query,
   Req,
   UseGuards,
@@ -38,6 +40,15 @@ export class CashController {
   @Get('state')
   state(@Req() req: Request) {
     return this.cash.gateState(req.user as { id: string; role: Role });
+  }
+
+  @Get('opening-attempts/:id')
+  openingAttempt(@Req() req: Request, @Param('id', new ParseUUIDPipe()) id: string,
+    @Query('openingAmount') openingAmount: string) {
+    if(typeof openingAmount !== 'string' || !/^\d+(\.\d{1,2})?$/.test(openingAmount)) {
+      throw new BadRequestException('Indica el importe original de la apertura con un máximo de dos decimales.');
+    }
+    return this.cash.reconcileOpening(req.user as { id: string; role: Role }, id, Number(openingAmount));
   }
 
   @Post('sessions/open')

@@ -46,6 +46,14 @@ class _Builder {
 }
 
 void main() {
+  test('fiscal quantities preserve two decimals and reject extra precision without rounding', () {
+    for (final quantity in [0.01, 0.29, 0.3, 1.23, 3.0, 100.0]) {
+      expect(ecfQuantitySupported(quantity), isTrue, reason: '$quantity');
+    }
+    for (final quantity in [1.234, 0.001, 0.0, -1.0, double.infinity, double.nan]) {
+      expect(ecfQuantitySupported(quantity), isFalse, reason: '$quantity');
+    }
+  });
   group('disponibilidad para cobrar', () {
     test('no ofrece comprobantes antes de la preparación confirmada', () {
       expect(ecfPosCheckoutModesFromCapabilities(_Builder().build()), isEmpty);

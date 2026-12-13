@@ -11,6 +11,7 @@ import 'sale_attempt_reconciliation_providers.dart';
 import 'sale_attempt_recovery_engine.dart';
 import 'recovery_review_publisher.dart';
 import 'sync_queue_service.dart';
+import '../../modules/cash/cash_repository.dart';
 
 /// Persistencia del estado del motor en `SharedPreferences`.
 ///
@@ -93,20 +94,34 @@ final recoveryEngineBootstrapProvider = Provider<void>((ref) {
   final syncQueue = ref.read(syncQueueServiceProvider.notifier);
   final publisher = ref.watch(recoveryReviewPublisherProvider);
   Future<void> publish() async {
-    try { await publisher.runOnce(); }
-    catch (error) { TraceLog.log('recovery', 'publication.deferred', error: error); }
+    try {
+      await publisher.runOnce();
+    } catch (error) {
+      TraceLog.log('recovery', 'publication.deferred', error: error);
+    }
   }
+
+  Future<void> recoverCash() async {
+    try {
+      await ref.read(cashRepositoryProvider).reconcilePendingOpenings();
+    } catch (error) {
+      TraceLog.log('cash', 'background.recovery.deferred', error: error);
+    }
+  }
+
   ref.listen(serverConnectionProvider, (previous, next) {
     if (next == ServerConnection.reachable && previous != next) {
       unawaited(engine.runOnce(trigger: RecoveryTrigger.connectivityRestored));
       unawaited(syncQueue.processPending());
       unawaited(publish());
+      unawaited(recoverCash());
     }
   });
 
   Future<void>.microtask(() async {
     try {
       await engine.restore();
+      unawaited(recoverCash());
       unawaited(publish());
       final outcome = await engine.runOnce(trigger: RecoveryTrigger.startup);
       if (outcome == RecoveryRunOutcome.completed) {
@@ -121,6 +136,7 @@ final recoveryEngineBootstrapProvider = Provider<void>((ref) {
   final timer = Timer.periodic(const Duration(seconds: 15), (_) {
     unawaited(engine.runOnce(trigger: RecoveryTrigger.periodic));
     unawaited(publish());
+    unawaited(recoverCash());
   });
   ref.onDispose(timer.cancel);
 });

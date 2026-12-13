@@ -338,10 +338,12 @@ class SaleAttemptRecoveryEngine {
         maxAttempts: _policy.maxAttemptsPerRun,
       );
 
-      final unreachable = summary.unreachable > 0;
+      final unreachable = summary.unreachable > 0 || summary.retryAfter != null;
       final failures = unreachable ? _state.consecutiveFailures + 1 : 0;
-      final delay = _policy.delayFor(failures, random: _random);
+      final delay =
+          summary.retryAfter ?? _policy.delayFor(failures, random: _random);
       final nextRunAt = failures == 0 ? null : _clock().add(delay);
+      if (summary.retryAfter != null) _rateLimitedUntil = nextRunAt;
 
       await _persist(failures: failures, nextRunAt: nextRunAt);
 
