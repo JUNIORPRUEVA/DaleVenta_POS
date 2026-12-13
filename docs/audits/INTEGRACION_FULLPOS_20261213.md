@@ -45,7 +45,7 @@ local: `.uat/all-worktrees-20261213.json` y
 
 ### Instalador antiguo encontrado
 
-Se preserva en `archives/WINDOWS_RUNTIME_LEGACY_20261213.patch` la implementación
+Se preserva en `archives/WINDOWS_RUNTIME_LEGACY_20261213.json` la implementación
 no publicada de aprovisionamiento VC++, el cambio de Inno Setup, su README y el
 harness de VM limpia encontrados en la copia original. Es un archivo histórico
 **no ejecutado y no aplicado**. No aplicar el parche íntegro sobre el instalador
