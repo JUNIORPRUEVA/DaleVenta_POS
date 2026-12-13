@@ -15,6 +15,8 @@ $reportPath = Join-Path $installerDir 'inno-build-report.txt'
 $expectedApiHost = 'daleventapos-backend.gcdndd.easypanel.host'
 $forbiddenApiHost = 'ventas-fullpos-backend.gcdndd.easypanel.host'
 
+& (Join-Path $repoRoot 'scripts\build\ensure_vc_redist.ps1')
+
 function Read-FlutterPubspecVersion {
   $pubspecPath = Join-Path $repoRoot 'apps\fulltech_app\pubspec.yaml'
   $line = Get-Content -LiteralPath $pubspecPath | Where-Object { $_ -match '^\s*version:\s*(\S+)\s*$' } | Select-Object -First 1
@@ -153,9 +155,16 @@ if ($UatMayoreo) {
 }
 
 & $isccPath @isccArgs *> $reportPath
+$compilerExit = $LASTEXITCODE
+if ($compilerExit -ne 0) {
+  throw "Inno Setup fallo con codigo $compilerExit. Consulte $reportPath"
+}
 
 $afterExists = Test-Path $outputExe
 $after = if ($afterExists) { (Get-Item $outputExe).LastWriteTimeUtc.ToString('o') } else { '' }
+if (-not $afterExists -or $after -eq $before) {
+  throw 'Inno Setup no genero un instalador nuevo; no se reutilizara un archivo anterior.'
+}
 
 Add-Content -Path $reportPath -Value "`nRESULT=OK"
 Add-Content -Path $reportPath -Value "ISCC_PATH=$isccPath"

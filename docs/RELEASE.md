@@ -47,6 +47,13 @@ Minimum release validation should include:
 
 ## Build Procedures
 
+Windows prerequisite gate: `scripts/build/ensure_vc_redist.ps1` obtains the
+official Microsoft Visual C++ v14 x64 redistributable when absent and verifies
+its Authenticode signature and product identity. The release builder and Inno
+wrapper run this gate; direct `installer/setup.iss` compilation also refuses a
+missing or invalid runtime. The installer always embeds and runs that package.
+This build check does not establish successful installation on a clean PC.
+
 API:
 
 - Build: `npm run api:build`

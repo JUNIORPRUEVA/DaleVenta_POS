@@ -28,6 +28,12 @@ production deployment success or a completed upgrade of a real installation.
 
 ## Test Locations
 
+Windows runtime packaging gate (Windows with Inno Setup installed):
+`powershell -File scripts/tests/windows_runtime_required.ps1 -MicrosoftRedist <official-signed-x64-exe> -IsccPath <ISCC.exe>`.
+Checks missing and tampered runtime rejection and successful embedding of the
+valid package in a synthetic UAT installer. The generated fixture is never run
+or distributed; installation/startup acceptance still requires a clean test PC.
+
 - Flutter tests: `apps/fulltech_app/test`
 - Flutter integration tests: `apps/fulltech_app/integration_test`
 - Flutter test driver: `apps/fulltech_app/test_driver`

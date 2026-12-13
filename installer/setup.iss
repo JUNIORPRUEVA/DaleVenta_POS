@@ -93,6 +93,12 @@
 #endif
 #define BrandSetupIcon "..\apps\fulltech_app\windows\runner\resources\app_icon.ico"
 #define VcRedistPath "redist\VC_redist.x64.exe"
+#ifnexist VcRedistPath
+  #error Falta redist\VC_redist.x64.exe. Ejecute scripts/build/ensure_vc_redist.ps1. No se permite generar un instalador sin Visual C++ x64.
+#endif
+#if Exec("powershell.exe", "-NoProfile -NonInteractive -File " + AddQuotes(SourcePath + "..\scripts\build\ensure_vc_redist.ps1") + " -VerifyOnly -RedistPath " + AddQuotes(SourcePath + VcRedistPath), "", True, SW_HIDE) != 0
+  #error Visual C++ x64 no supera la validacion de firma y producto Microsoft. Compilacion detenida.
+#endif
 #define WebView2RedistPath "redist\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
 
 [Setup]
@@ -150,9 +156,7 @@ Name: "{app}\updates"; Permissions: users-modify; Flags: uninsneveruninstall
 [Files]
 Source: "{#MyAppSourceDir}\*"; DestDir: "{app}\app"; Excludes: "*.pdb,*.ilk,*.exp,*.lib,updater\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyAppSourceDir}\updater\FullposUpdater.exe"; DestDir: "{app}\updater"; Flags: ignoreversion
-#ifexist VcRedistPath
 Source: "{#VcRedistPath}"; DestDir: "{tmp}"; Flags: deleteafterinstall
-#endif
 #ifexist WebView2RedistPath
 Source: "{#WebView2RedistPath}"; DestDir: "{tmp}"; Flags: deleteafterinstall
 #endif
@@ -180,9 +184,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\app\{#MyAppExeName}"; Worki
 Name: "desktopicon"; Description: "Crear icono en el escritorio"; GroupDescription: "Opciones adicionales:"; Flags: unchecked
 
 [Run]
-#ifexist VcRedistPath
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Instalando Microsoft Visual C++ Runtime..."; Flags: waituntilterminated
-#endif
 #ifexist WebView2RedistPath
 Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/silent /install"; StatusMsg: "Instalando Microsoft Edge WebView2 Runtime..."; Flags: waituntilterminated
 #endif
