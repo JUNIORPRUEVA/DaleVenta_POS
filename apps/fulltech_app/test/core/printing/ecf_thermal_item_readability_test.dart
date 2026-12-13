@@ -52,12 +52,12 @@ void main() {
   );
 
   test(
-    'fiscal description and quantity are clean; unit remains outside table',
+    'fiscal description and quantity are clean; stored unit is preserved',
     () {
       final receipt = thermal();
       expect(receipt.items.single.name, productName);
       expect(receipt.items.single.qtyText, '1');
-      expect(receipt.unitLegend, 'Unidad de medida: u');
+      expect(receipt.items.single.unitLabel, 'u');
       expect(receipt.items.single.taxAmount, 18);
       expect(receipt.taxAmount, 18);
       expect(receipt.total, 118);
@@ -65,7 +65,7 @@ void main() {
         data: TicketData.fromSale(fixtures.sale(voucherType: 'NORMAL')),
         company: const CompanyInfo(name: 'DEMO'),
       );
-      expect(ordinary.unitLegend, isNull);
+      expect(ordinary.items.single.unitLabel, isNull);
       expect(ordinary.items.single.qtyText, '1');
     },
   );
@@ -109,7 +109,7 @@ void main() {
     expect(data.total, 100);
   });
 
-  test('mixed units keep their item correspondence outside the table', () {
+  test('mixed units remain associated with their items in the print data', () {
     final receipt = ThermalReceiptViewModel.fromTicketData(
       data: TicketData(
         ticketNumber: 'synthetic-mixed',
@@ -135,7 +135,7 @@ void main() {
       ),
       company: const CompanyInfo(name: 'DEMO'),
     );
-    expect(receipt.unitLegend, 'Unidades por ítem: 1: u · 2: kg');
+    expect(receipt.items.map((item) => item.unitLabel), ['u', 'kg']);
     expect(receipt.items.map((item) => item.qtyText), ['1', '2']);
   });
 
@@ -150,10 +150,7 @@ void main() {
         expect(RegExp('ITBIS').allMatches(html).length, 1);
         expect(html, isNot(contains('(Unidad)')));
         expect(html.toUpperCase(), contains(productName.toUpperCase()));
-        expect(
-          html.indexOf('Unidad de medida'),
-          greaterThan(html.indexOf('</table>')),
-        );
+        expect(html, isNot(contains('Unidad de medida')));
         final renderer = FullPosEscPosReceiptRenderer(
           profile: width == 80
               ? ThermalPrinterProfile.mm80()
@@ -163,7 +160,7 @@ void main() {
         expect(RegExp('ITBIS').allMatches(lines).length, 1);
         expect(lines, isNot(contains('ITBIS:')));
         expect(lines, isNot(contains('(Unidad)')));
-        expect(lines, contains('Unidad de medida: u'));
+        expect(lines, isNot(contains('Unidad de medida')));
         expect(await renderer.render(receipt), isNotEmpty);
         final bytes = await HtmlThermalReceiptPdfRenderer(
           paperWidthMm: width,
@@ -175,7 +172,7 @@ void main() {
         expect(RegExp('ITBIS').allMatches(text).length, 1);
         expect(text.toUpperCase(), contains(productName.toUpperCase()));
         expect(text, isNot(contains('(Unidad)')));
-        expect(text, contains('Unidad de medida: u'));
+        expect(text, isNot(contains('Unidad de medida')));
         expect(text, contains('S9Qvrj'));
         expect(text, contains('118.00'));
         final productLines = pdf.PdfTextExtractor(document)

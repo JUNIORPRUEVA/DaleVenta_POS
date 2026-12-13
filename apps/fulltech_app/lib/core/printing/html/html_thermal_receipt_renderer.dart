@@ -42,7 +42,6 @@ ${receipt.ecf == null ? '' : '.company-name,.company-line,.client-line,.item-nam
     ${_fiscal(receipt)}
     ${_client(receipt)}
     ${_items(receipt)}
-    ${receipt.unitLegend == null ? '' : '<div>${_escape(receipt.unitLegend!)}</div>'}
     ${_totals(receipt)}
     ${_payment(receipt)}
     ${_notes(receipt)}

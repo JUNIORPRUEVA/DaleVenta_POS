@@ -69,8 +69,6 @@ class HtmlThermalReceiptPdfRenderer {
               _fiscal(receipt),
               _client(receipt),
               _items(receipt),
-              if (receipt.unitLegend case final legend?)
-                pw.Text(legend, style: _style(7)),
               _totals(receipt),
               _payment(receipt),
               _notes(receipt),

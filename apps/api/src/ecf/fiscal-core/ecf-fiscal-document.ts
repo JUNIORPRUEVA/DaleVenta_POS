@@ -32,6 +32,8 @@ export type EcfLine = {
   discountAmount?: EcfDecimalInput;
   taxCategory: EcfTaxCategory;
   taxRate: EcfDecimalInput;
+  /** Frozen per-line ITBIS from a reconciled commercial snapshot; never client input. */
+  taxAmount?: EcfDecimalInput;
   expectedItemAmount?: EcfDecimalInput;
   /**
    * Código de unidad de medida del proveedor, tal cual (p. ej. `43`).

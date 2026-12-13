@@ -46,6 +46,8 @@ final _openSession = ActiveCashSession(
 /// Repositorio fake con estado controlable: permite simular abierto/cerrado,
 /// desde caché (no sincronizado), etc. y disparar el refresh del controller.
 class _DrawerCashRepository implements CashRepository {
+  @override
+  Future<ActiveCashSession?> reconcilePendingOpenings() async => null;
   CashGateState Function()? stateFactory;
 
   @override

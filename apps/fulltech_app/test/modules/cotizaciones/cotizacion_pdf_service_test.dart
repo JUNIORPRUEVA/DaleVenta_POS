@@ -425,11 +425,11 @@ void main() {
         final data = buildCotizacionPdfViewData(
           cotizacion: _quote(
             taxableBase: 1652.57,
-            taxAmount: 297.47,
+            taxAmount: 297.46,
             exemptAmount: 2203.43,
             discountAmount: 0,
             globalDiscountAmount: 344,
-            total: 4153.47,
+            total: 4153.46,
             items: [
               _line(
                 name: '2CONNET LECTOR',
@@ -468,7 +468,14 @@ void main() {
           data.lines
               .fold<double>(0, (sum, line) => sum + line.taxAmount)
               .toStringAsFixed(2),
-          '297.47',
+          '297.46',
+        );
+        expect(data.totals.taxAmount, 297.46);
+        expect(
+          data.lines
+              .fold<double>(0, (sum, line) => sum + line.total)
+              .toStringAsFixed(2),
+          '4153.46',
         );
       },
     );
@@ -596,7 +603,10 @@ CotizacionModel _quote({
     'discountAmount': discountAmount,
     'globalDiscountAmount': globalDiscountAmount,
     'total': total,
-    'items': items.map((item) => item.toMap()).toList(),
+    // Model legacy zero means inherit; the API represents inheritance as null.
+    'items': items
+        .map((item) => {...item.toMap(), 'taxRate': item.effectiveTaxRate})
+        .toList(),
   });
 }
 

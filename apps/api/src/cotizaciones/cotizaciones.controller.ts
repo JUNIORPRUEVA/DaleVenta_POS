@@ -13,7 +13,7 @@ import {
 import { AuthGuard } from "@nestjs/passport";
 import { Role } from "@prisma/client";
 import { Request } from "express";
-import { Permissions, Roles } from "../auth/roles.decorator";
+import { Permissions, PermissionsWhenItemFlag, Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import { CotizacionesService } from "./cotizaciones.service";
 import { AnalyzeCotizacionAiDto } from "./dto/analyze-cotizacion-ai.dto";
@@ -90,6 +90,7 @@ export class CotizacionesController {
   }
 
   @Post()
+  @PermissionsWhenItemFlag("applyDiscounts", "manualUnitPriceOverride")
   @Permissions("viewQuotes")
   @Roles(
     Role.ADMIN,
@@ -105,6 +106,7 @@ export class CotizacionesController {
   }
 
   @Patch(":id")
+  @PermissionsWhenItemFlag("applyDiscounts", "manualUnitPriceOverride")
   @Permissions("viewQuotes")
   @Roles(
     Role.ADMIN,

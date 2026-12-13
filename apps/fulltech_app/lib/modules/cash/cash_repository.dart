@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../core/api/api_offline_circuit_breaker.dart';
 import '../../core/api/api_routes.dart';
+import '../../core/api/retry_after.dart';
 import '../../core/auth/auth_repository.dart';
 import '../../core/auth/token_storage.dart';
 import '../../core/auth/operation_scope.dart';
@@ -69,6 +70,12 @@ final cashRepositoryProvider = Provider<CashRepository>((ref) {
   return repository;
 });
 
+class _OpeningRecoveryState {
+  DateTime? nextCheck;
+  DateTime? rateLimitedUntil;
+  int offset = 0;
+}
+
 class CashRepository {
   CashRepository(
     this._dio,
@@ -92,6 +99,12 @@ class CashRepository {
   final OfflineEmergencyPolicy _offlineEmergencyPolicy;
   bool _handlersRegistered = false;
   bool _openingInProgress = false;
+  final _openingRecoveryFlights = <String, Future<ActiveCashSession?>>{};
+  final _openingRecoveryStates = <String, _OpeningRecoveryState>{};
+  static final _foregroundOpeningOwners = <String, int>{};
+
+  static bool openingInProgressFor(String? companyId, String? userId) =>
+      (_foregroundOpeningOwners['$companyId/$userId'] ?? 0) > 0;
 
   /// `true` si la última llamada a [state] cayó a la caché local por un fallo
   /// de red transitorio. Los consumidores NO deben tratar ese estado como un
@@ -123,7 +136,7 @@ class CashRepository {
         );
       }
       await _assertCurrentOwner();
-      final session = await _openSessionRemote(
+      final opened = await _openSessionRemote(
         openingAmount: openingAmount,
         note: payload['note']?.toString(),
         clientSessionId: payload['clientSessionId']?.toString(),
@@ -131,6 +144,7 @@ class CashRepository {
         offlineOpenPermit: payload['offlineOpenPermit']?.toString(),
         deviceFingerprint: payload['deviceFingerprint']?.toString(),
       );
+      final session = opened.session;
       if ((payload['clientSessionId'] ?? '').toString().isEmpty ||
           session.shiftId != payload['clientSessionId']) {
         throw const ObsoleteSyncOperationException(
@@ -252,6 +266,12 @@ class CashRepository {
   Future<CashGateState> state() => _withCurrentOwner(_state);
 
   Future<CashGateState> _state() async {
+    try {
+      await _recoverPendingOpenings();
+    } catch (error) {
+      TraceLog.log('cash', 'opening.recovery.deferred', error: error);
+    }
+    await _assertCurrentOwner();
     TraceLog.log('cash', 'cash.fetch.start');
     try {
       final res = await _dio.get(
@@ -335,7 +355,20 @@ class CashRepository {
     _openingInProgress = true;
     try {
       return await _withCurrentOwner(
-        () => _openSession(openingAmount: openingAmount, note: note),
+        () async {
+          final scope = OperationScope.current;
+          final key = scope == null ? null : '${scope.companyId}/${scope.userId}';
+          if (key != null) _foregroundOpeningOwners[key] = (_foregroundOpeningOwners[key] ?? 0) + 1;
+          try {
+            return await _openSession(openingAmount: openingAmount, note: note);
+          } finally {
+            if (key != null) {
+              final remaining = (_foregroundOpeningOwners[key] ?? 1) - 1;
+              if (remaining == 0) { _foregroundOpeningOwners.remove(key); }
+              else { _foregroundOpeningOwners[key] = remaining; }
+            }
+          }
+        },
       );
     } finally {
       _openingInProgress = false;
@@ -443,6 +476,11 @@ class CashRepository {
       throw ApiException(
         'Hay un cierre de turno pendiente de sincronizar. Espera a que se confirme antes de abrir otro turno.',
       );
+    }
+    final recovered = await _recoverPendingOpenings(retryMissing: true);
+    if (recovered != null) {
+      lastStateFromCache = false;
+      return recovered;
     }
     if (!kIsWeb) {
       final scope = OperationScope.current;
@@ -555,19 +593,36 @@ class CashRepository {
     }
     try {
       await _assertCurrentOwner();
-      final session = await _openSessionRemote(
+      final opened = await _openSessionRemote(
         openingAmount: openingAmount,
         note: note,
         clientSessionId: clientSessionId,
+        allowExistingSession: true,
       );
+      final session = opened.session;
       lastStateFromCache = false;
       await _cache.writeMap(_activeSessionCacheKey, {
         'activeSession': _activeSessionToJson(session),
         'businessDate': session.businessDate,
-        'canOperate': true,
-        'openingAmount': openingAmount,
+        'canOperate': session.isWithinOperationWindow(),
+        'openingAmount': opened.openingAmount,
       });
-      await _finishCashAttempt(attempt);
+      if (opened.existing && attempt != null) {
+        final archived = await _offlineStore.updatePendingActionIfUnchanged(attempt,
+          attempt.copyWith(status: 'review_resolved', permanent: true, clearError: true,
+            clearNextAttemptAt: true, updatedAt: DateTime.now().toUtc(), payload: {
+              ...attempt.payload, 'openingReconciliation': {
+                'status': 'EXISTING_SESSION', 'requestedSessionId': clientSessionId,
+                'sessionId': session.shiftId, 'created': false,
+                'requestedAmount': openingAmount, 'openingAmount': opened.openingAmount,
+                'checkedAt': DateTime.now().toUtc().toIso8601String(),
+              },
+            }));
+        if (!archived) throw ApiException('La apertura cambió durante la comprobación. Consulta el turno; se conserva su evidencia.');
+        await _syncQueue.refreshStats();
+      } else {
+        await _finishCashAttempt(attempt);
+      }
       await _assertCurrentOwner();
       return session;
     } on DioException catch (e) {
@@ -586,6 +641,250 @@ class CashRepository {
         'No se pudo confirmar la apertura. Revisa el turno original en el Centro de recuperación antes de repetirla.',
       );
     }
+  }
+
+  /// Reconcile only against authenticated, uncached server evidence. A missing
+  /// record alone never clears an uncertain financial operation.
+  Future<ActiveCashSession?> reconcilePendingOpenings() =>
+      _withCurrentOwner(() => _recoverPendingOpenings());
+
+  Future<ActiveCashSession?> _recoverPendingOpenings({
+    bool retryMissing = false,
+  }) async {
+    if (kIsWeb) return null;
+    final scope = OperationScope.current;
+    if (scope == null) return null;
+    await _assertCurrentOwner();
+    final key = '${scope.companyId}/${scope.userId}';
+    final previous = _openingRecoveryFlights[key];
+    if (previous != null) {
+      final recovered = await previous;
+      await _assertCurrentOwner();
+      if (recovered != null && recovered.userId != scope.userId) {
+        throw ApiException('La apertura comprobada no pertenece a esta cuenta. Vuelve a consultar el turno.');
+      }
+      if (recovered != null || !retryMissing) return recovered;
+    }
+    final flight = _recoverOpeningPass(retryMissing: retryMissing);
+    _openingRecoveryFlights[key] = flight;
+    try {
+      final recovered = await flight;
+      await _assertCurrentOwner();
+      if (recovered != null && recovered.userId != scope.userId) {
+        throw ApiException('La apertura comprobada no pertenece a esta cuenta. Vuelve a consultar el turno.');
+      }
+      return recovered;
+    } finally {
+      if (identical(_openingRecoveryFlights[key], flight)) {
+        _openingRecoveryFlights.remove(key);
+      }
+    }
+  }
+
+  Future<ActiveCashSession?> _recoverOpeningPass({
+    required bool retryMissing,
+  }) async {
+    try {
+      final scope = OperationScope.current;
+      final owner = await _syncQueue.captureScope();
+      final company = scope?.companyId ?? owner?.companyId;
+      final user = scope?.userId ?? owner?.userId;
+      if ((company ?? '').isEmpty || (user ?? '').isEmpty) return null;
+      final key = '$company/$user';
+      final recovery = _openingRecoveryStates.putIfAbsent(key, _OpeningRecoveryState.new);
+      final now = DateTime.now().toUtc();
+      if (recovery.rateLimitedUntil?.isAfter(now) == true ||
+          (!retryMissing && recovery.nextCheck?.isAfter(now) == true)) {
+        return null;
+      }
+      final pending = await _offlineStore.listPendingActions(
+        companyId: company,
+        userId: user,
+        limit: null,
+      );
+      final candidates = pending
+          .where(
+            (row) =>
+                row.type == _openSyncType &&
+                row.status != 'review_resolved' &&
+                row.status != 'failed' &&
+                row.status != 'syncing',
+          )
+          .toList();
+      if (candidates.isEmpty) return null;
+      final offset = recovery.offset % candidates.length;
+      final selected = [...candidates.skip(offset), ...candidates.take(offset)].take(20);
+      final budget = Stopwatch()..start();
+      ActiveCashSession? recovered;
+      for (final action in selected) {
+        if (budget.elapsed >= const Duration(seconds: 8)) break;
+        recovery.offset = (recovery.offset + 1) % candidates.length;
+        recovery.nextCheck = now.add(const Duration(seconds: 30));
+        final id = action.payload['clientSessionId']?.toString() ?? '';
+        final amount = double.tryParse('${action.payload['openingAmount']}');
+        if (!RegExp(
+              r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+            ).hasMatch(id) ||
+            amount == null ||
+            !amount.isFinite ||
+            amount < 0) {
+          continue;
+        }
+        await _assertCurrentOwner();
+        Map<String, dynamic> proof;
+        try {
+          final response = await _dio.get(
+            '/cash/opening-attempts/$id',
+            queryParameters: {'openingAmount': amount.toStringAsFixed(2)},
+            options: Options(
+              receiveTimeout: const Duration(seconds: 5),
+              extra: const {
+                'skipLoader': true,
+                'disableRetry': true,
+                'disableOfflineCache': true,
+                'disableOfflineFastFail': true,
+                'skipConnectivityCheck': true,
+              },
+            ),
+          );
+          if (response.statusCode != 200 || response.data is! Map) {
+            return recovered;
+          }
+          proof = Map<String, dynamic>.from(response.data as Map);
+        } on DioException catch (error) {
+          if (error.response?.statusCode == 429) {
+            recovery.rateLimitedUntil = now.add(
+              parseRetryAfter(error.response?.headers.value('retry-after')) ??
+                  const Duration(minutes: 1),
+            );
+          }
+          return recovered;
+        }
+        await _assertCurrentOwner();
+        if (proof['clientSessionId'] != id ||
+            proof['companyId'] != company ||
+            proof['userId'] != user) {
+          continue;
+        }
+        final current = proof['currentSession'];
+        final currentAmount = current is Map ? double.tryParse('${current['openingAmount']}') : null;
+        final verifiedCurrent = current is Map && current['userId'] == user && current['status'] == 'OPEN' &&
+            currentAmount != null && currentAmount.isFinite && currentAmount >= 0 &&
+            (current['shiftId'] ?? '').toString().isNotEmpty && DateTime.tryParse('${current['openedAt']}') != null
+            ? ActiveCashSession.fromJson(Map<String,dynamic>.from(current)) : null;
+        var status = proof['status']?.toString();
+        Map<String, dynamic>? sessionData = proof['session'] is Map
+            ? Map<String, dynamic>.from(proof['session'] as Map)
+            : null;
+        if (status == 'NOT_FOUND') {
+          if (verifiedCurrent != null) {
+            // This is a verified current shift, not proof about the old attempt.
+            // Preserve the old identity while allowing operation in this shift.
+            recovered ??= verifiedCurrent;
+            await _cacheRecoveredOpening(verifiedCurrent, Map<String,dynamic>.from(current as Map), currentAmount!);
+            continue;
+          }
+          if (!retryMissing || action.isAutomaticallyRetryable) continue;
+          try {
+            final offline = (action.payload['offlineOpenPermit'] ?? '')
+                .toString()
+                .isNotEmpty;
+            final opened = await _openSessionRemote(
+              openingAmount: amount,
+              clientSessionId: id,
+              note: action.payload['note']?.toString(),
+              openedAt: offline ? action.payload['openedAt']?.toString() : null,
+              offlineOpenPermit: offline
+                  ? action.payload['offlineOpenPermit']?.toString()
+                  : null,
+              deviceFingerprint: offline
+                  ? action.payload['deviceFingerprint']?.toString()
+                  : null,
+              recovery: true,
+            );
+            final session = opened.session;
+            sessionData = _activeSessionToJson(session);
+            sessionData['openingAmount'] = amount;
+            status = 'CONFIRMED_OPEN';
+            proof = {
+              ...proof,
+              'matchesExpected': true,
+              'openingAmount': amount,
+            };
+          } on DioException {
+            return recovered;
+          }
+        }
+        final recorded = double.tryParse('${proof['openingAmount']}');
+        final closed = status == 'CONFIRMED_CLOSED';
+        if (!const ['CONFIRMED_OPEN', 'CONFIRMED_CLOSED'].contains(status) ||
+            proof['matchesExpected'] != true ||
+            recorded == null ||
+            !recorded.isFinite ||
+            (recorded - amount).abs() > .005 ||
+            sessionData == null ||
+            sessionData['shiftId'] != id ||
+            sessionData['userId'] != user ||
+            sessionData['status'] != (closed ? 'CLOSED' : 'OPEN') ||
+            DateTime.tryParse('${sessionData['openedAt']}') == null ||
+            (closed && DateTime.tryParse('${proof['closedAt']}') == null)) {
+          continue;
+        }
+        await _assertCurrentOwner();
+        final archived = await _offlineStore.updatePendingActionIfUnchanged(
+          action,
+          action.copyWith(
+            status: 'review_resolved',
+            permanent: true,
+            clearError: true,
+            clearNextAttemptAt: true,
+            updatedAt: DateTime.now().toUtc(),
+            payload: {
+              ...action.payload,
+              if (action.payload['recoveryReviewId'] != null)
+                'needsRecoveryReviewRefresh': true,
+              'openingReconciliation': {
+                'status': status,
+                'sessionId': id,
+                'openingAmount': recorded,
+                'checkedAt': DateTime.now().toUtc().toIso8601String(),
+              },
+            },
+          ),
+        );
+        if (!archived) {
+          throw ApiException(
+            'La apertura cambió durante la comprobación. Vuelve a consultar el turno; su evidencia sigue guardada.',
+          );
+        }
+        if (closed) {
+          await _clearCachedSessionIfMatches(id);
+          if (verifiedCurrent != null && verifiedCurrent.shiftId != id) {
+            await _cacheRecoveredOpening(verifiedCurrent, Map<String,dynamic>.from(current as Map), currentAmount!);
+            recovered ??= verifiedCurrent;
+          }
+        } else {
+          final session = ActiveCashSession.fromJson(sessionData);
+          await _cacheRecoveredOpening(session, sessionData, recorded);
+          recovered = session;
+        }
+      }
+      await _syncQueue.refreshStats();
+      return recovered;
+    } catch (error, stack) {
+      TraceLog.log('cash', 'opening.recovery.failed', error: error, stackTrace: stack);
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
+
+  Future<void> _cacheRecoveredOpening(ActiveCashSession session, Map<String,dynamic> data, double amount) async {
+    await _assertCurrentOwner();
+    // A confirmed opening does not prove the outcome of a pending close.
+    if (await _hasPendingClose()) return;
+    await _cache.writeMap(_activeSessionCacheKey, {
+      'activeSession': data, 'openingAmount': amount,
+      'businessDate': session.businessDate, 'canOperate': session.isWithinOperationWindow(),
+    });
   }
 
   Future<bool> _serverReachableForOpening() async {
@@ -629,18 +928,23 @@ class CashRepository {
     }
   }
 
-  Future<ActiveCashSession> _openSessionRemote({
+  Future<({ActiveCashSession session, double openingAmount, bool existing})> _openSessionRemote({
     required double openingAmount,
     String? note,
     String? clientSessionId,
     String? openedAt,
     String? offlineOpenPermit,
     String? deviceFingerprint,
+    bool recovery = false,
+    bool allowExistingSession = false,
   }) async {
     try {
       final res = await _dio.post(
         ApiRoutes.cashOpenSession,
-        options: Options(extra: const {'disableRetry': true}),
+        options: Options(
+          receiveTimeout: recovery ? const Duration(seconds: 10) : null,
+          extra: const {'disableRetry': true},
+        ),
         data: {
           'openingAmount': openingAmount,
           if ((note ?? '').trim().isNotEmpty) 'note': note!.trim(),
@@ -655,9 +959,48 @@ class CashRepository {
       final recorded = data is Map
           ? double.tryParse('${data['openingAmount']}')
           : null;
+      final scope = OperationScope.current;
+      if (allowExistingSession && !recovery && data is Map &&
+          data['shiftId'] != clientSessionId && data['status'] == 'OPEN' &&
+          RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch('${data['shiftId']}') &&
+          scope != null && data['userId'] == scope.userId &&
+          recorded != null && recorded.isFinite && recorded >= 0 &&
+          (clientSessionId ?? '').isNotEmpty) {
+        // Only the first online request can adopt the already-existing turn.
+        // Replays keep their exact original identity and receipt.
+        Map<String,dynamic> proof;
+        try {
+          final check = await _dio.get('/cash/opening-attempts/$clientSessionId',
+            queryParameters: {'openingAmount': openingAmount.toStringAsFixed(2)},
+            options: Options(receiveTimeout: const Duration(seconds: 5), extra: const {
+              'skipLoader': true, 'disableRetry': true, 'disableOfflineCache': true,
+              'disableOfflineFastFail': true, 'skipConnectivityCheck': true,
+            }));
+          if (check.statusCode != 200 || check.data is! Map) {
+            throw const ObsoleteSyncOperationException('No se pudo comprobar el turno existente. La apertura sigue guardada para revisión.');
+          }
+          proof = Map<String,dynamic>.from(check.data as Map);
+        } on DioException {
+          // A lookup failure is not an authoritative rejection of the POST.
+          throw const ObsoleteSyncOperationException('No se pudo comprobar el turno existente. La apertura sigue guardada para revisión.');
+        }
+        await _assertCurrentOwner();
+        final current = proof['currentSession'];
+        final actual = current is Map ? double.tryParse('${current['openingAmount']}') : null;
+        if (proof['clientSessionId'] == clientSessionId && proof['companyId'] == scope.companyId &&
+            proof['userId'] == scope.userId && proof['status'] == 'NOT_FOUND' && proof['matchesExpected'] == false &&
+            current is Map && current['userId'] == scope.userId && current['status'] == 'OPEN' &&
+            current['shiftId'] == data['shiftId'] && (current['shiftId'] ?? '').toString().isNotEmpty &&
+            DateTime.tryParse('${current['openedAt']}') != null && actual != null && actual.isFinite &&
+            (actual - recorded).abs() <= .005) {
+          return (session: ActiveCashSession.fromJson(Map<String,dynamic>.from(current)), openingAmount: actual, existing: true);
+        }
+        throw const ObsoleteSyncOperationException('El turno existente no tiene una comprobación coincidente. Conserva la apertura para revisión.');
+      }
       if (data is! Map ||
           data['shiftId'] != clientSessionId ||
           data['status'] != 'OPEN' ||
+          (scope != null && data['userId'] != scope.userId) ||
           recorded == null ||
           !recorded.isFinite ||
           !openingAmount.isFinite ||
@@ -666,7 +1009,7 @@ class CashRepository {
           'La apertura no tiene una confirmación coincidente de turno e importe. Conserva la incidencia para revisión.',
         );
       }
-      return ActiveCashSession.fromJson(data.cast<String, dynamic>());
+      return (session: ActiveCashSession.fromJson(data.cast<String, dynamic>()), openingAmount: recorded, existing: false);
     } on DioException {
       rethrow;
     }

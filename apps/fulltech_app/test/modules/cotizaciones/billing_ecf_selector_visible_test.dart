@@ -14,6 +14,7 @@ import 'package:daleventa_pos/core/auth/auth_provider.dart';
 import 'package:daleventa_pos/core/auth/auth_repository.dart';
 import 'package:daleventa_pos/core/auth/auth_session_events.dart';
 import 'package:daleventa_pos/core/auth/token_storage.dart';
+import 'package:daleventa_pos/core/cache/local_json_cache.dart';
 import 'package:daleventa_pos/core/errors/api_exception.dart';
 import 'package:daleventa_pos/core/company/company_settings_model.dart';
 import 'package:daleventa_pos/core/company/company_settings_repository.dart';
@@ -189,7 +190,7 @@ class _OpenCash implements CashRepository {
 }
 
 /// Capacidades con E31, E32 y la excepción de venta normal habilitada.
-EcfCapabilities _capabilities({bool ready = true}) => EcfCapabilities(
+EcfCapabilities _capabilities({bool ready = true, bool allowNormal = true}) => EcfCapabilities(
   enabled: true,
   posReady: ready,
   posAvailableTypes: ['E31', 'E32'],
@@ -198,7 +199,7 @@ EcfCapabilities _capabilities({bool ready = true}) => EcfCapabilities(
   productionEnabled: false,
   allowedTypes: ['E31', 'E32'],
   emissionPathAvailable: false,
-  allowSalesWithoutEcf: true,
+  allowSalesWithoutEcf: allowNormal,
   documentTypes: [
     EcfDocumentTypeCapability(
       documentType: 'E31',
@@ -245,10 +246,12 @@ Future<void> _pumpScreen(
   Size viewport = const Size(1280, 900),
   int productCount = 1,
   bool cashOpen = true,
+  bool allowNormal = true,
   CashGateState? cashGate,
   List<RequestOptions>? requests,
   Future<CashGateState> Function()? loadCash,
   OpenSalesTicketsRepository? ticketsRepository,
+  CotizacionModel? quotation,
 }) async {
   tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
@@ -273,7 +276,7 @@ Future<void> _pumpScreen(
       priceListsRepositoryProvider.overrideWithValue(_PriceLists(dio)),
       // Se resuelve de forma asíncrona, como la llamada real al backend.
       ecfCapabilitiesProvider.overrideWith(
-        (_) async => _capabilities(ready: ready),
+        (_) async => _capabilities(ready: ready, allowNormal: allowNormal),
       ),
     ],
   );
@@ -286,7 +289,7 @@ Future<void> _pumpScreen(
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light,
           home: CotizacionesScreen(
-            initialQuotation: _quotation,
+            initialQuotation: quotation ?? _quotation,
             returnSavedQuotation: quotationEditor,
           ),
         ),
@@ -515,6 +518,30 @@ void main() {
     }),
   );
 
+  for (final phone in [false, true]) {
+    testWidgets('unsupported fiscal quantity stays editable before payment (${phone ? 'phone' : 'desktop'})', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final requests = <RequestOptions>[];
+      try {
+        if (phone) debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        await _pumpScreen(tester, quotationEditor: false, requests: requests, allowNormal: false,
+          viewport: phone ? const Size(390, 844) : const Size(1280, 900),
+          quotation: _quotation.copyWith(items: [
+            _quotation.items.single.copyWith(qty: 1.234, unitPrecisionSnapshot: 3),
+          ]));
+        await tester.tap(find.text('Cobrar'));
+        for (var i = 0; i < 8; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+        expect(find.text('Revisa la cantidad'), findsOneWidget);
+        expect(find.textContaining('hasta dos decimales'), findsOneWidget);
+        expect(find.text('Cobrar y facturar'), findsNothing);
+        expect(requests.where((r) => r.method == 'POST' && r.path == '/sales'), isEmpty);
+        expect(tester.widget<SalesNoticeToast>(find.byType(SalesNoticeToast)).accent, AppColors.warning);
+        await _savePhonePreview(tester, phone ? 'fiscal-quantity-phone' : 'fiscal-quantity-desktop');
+        expect(tester.takeException(), isNull);
+      } finally { debugDefaultTargetPlatformOverride = null; }
+    });
+  }
+
   testWidgets('checkout ignores double taps and can reopen after a cash check fails', (tester) async {
     SharedPreferences.setMockInitialValues({});
     var delayed = false;
@@ -554,7 +581,10 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     sqfliteFfiInit();
     final previousFactory = databaseFactoryOrNull;
-    databaseFactory = databaseFactoryFfi;
+    // Keep this widget fixture's SQLite work on the same event loop as its
+    // fake clock. The isolate-backed factory can leave a mutex timer pending
+    // while real I/O is still finishing after the widget assertions pass.
+    databaseFactory = databaseFactoryFfiNoIsolate;
     late Directory isolated;
     late String previous;
     await tester.runAsync(() async {
@@ -582,7 +612,6 @@ void main() {
     });
     final tickets = _DelayedTicketClose();
     await _pumpScreen(tester, quotationEditor: false, ticketsRepository: tickets);
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
     await tester.pump();
     expect(find.text('Remote shared product'), findsOneWidget);
     tickets.waiting = true;
@@ -605,10 +634,15 @@ void main() {
     expect(find.text('Cobrar y facturar'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
-    // SQLite completes in real asynchronous time, not widget fake time.
-    // Drain the final persisted tombstone before verifying pending timers.
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
     await tester.pump();
+    // A read queued behind the final draft write is a completion barrier;
+    // verify its tombstone instead of guessing an I/O delay.
+    final persisted = await tester.runAsync(() => LocalJsonCache().readMap(
+      'cotizaciones:editorDraft:company:selector-test-company',
+    ));
+    final rows = (persisted?['tickets'] as List? ?? const []).whereType<Map>();
+    expect(rows.any((row) => row['id'] == _DelayedTicketClose.active &&
+      row['deletedAt'] != null), isTrue);
   });
 
   testWidgets('expired open shift never opens payment or submits a sale', (tester) async {

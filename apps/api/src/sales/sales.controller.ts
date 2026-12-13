@@ -13,7 +13,7 @@ import {
 import { AuthGuard } from "@nestjs/passport";
 import { Role } from "@prisma/client";
 import { Request } from "express";
-import { Permissions, Roles } from "../auth/roles.decorator";
+import { Permissions, PermissionsWhenItemFlag, Roles } from "../auth/roles.decorator";
 import { RolesGuard } from "../auth/roles.guard";
 import type { TenantUser } from "../auth/tenant-context";
 import { financialMetadataFromRequest } from "../common/financial-legacy-compat";
@@ -152,6 +152,7 @@ export class SalesController {
   }
 
   @Post()
+  @PermissionsWhenItemFlag("applyDiscounts", "manualUnitPriceOverride")
   create(@Req() req: Request, @Body() dto: CreateSaleDto) {
     const user = req.user as TenantUser;
     dto.deviceFingerprint ??= this.headerValue(req, "x-client-device-id");

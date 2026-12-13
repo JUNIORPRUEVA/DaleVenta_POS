@@ -4,12 +4,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../auth/auth_repository.dart';
 import '../auth/operation_scope.dart';
 import '../auth/token_storage.dart';
+import '../api/retry_after.dart';
 import '../errors/api_exception.dart';
+import '../debug/trace_log.dart';
 import 'offline_store.dart';
 import 'pending_sync_action.dart';
+import 'sale_registration_closure.dart';
+import 'sale_attempt_reconciliation.dart';
 import 'sync_queue_service.dart';
 import '../../modules/cash/cash_repository.dart';
 import '../../modules/cash/cash_providers.dart';
+
+final recoveryReviewRevisionProvider = StateProvider<int>((ref) => 0);
 
 final recoveryReviewRepositoryProvider = Provider<RecoveryReviewRepository>(
   (ref) => RecoveryReviewRepository(
@@ -17,6 +23,7 @@ final recoveryReviewRepositoryProvider = Provider<RecoveryReviewRepository>(
     OfflineStore.instance,
     tokenStorage: ref.watch(tokenStorageProvider),
     onChanged: ref.read(syncQueueServiceProvider.notifier).refreshStats,
+    onAutomaticSweep: () => ref.read(recoveryReviewRevisionProvider.notifier).state++,
     onResolved: (action, confirmed) async {
       if (action.type.startsWith('cash.')) {
         await ref
@@ -36,14 +43,19 @@ class RecoveryReviewRepository {
     this._store, {
     TokenStorage? tokenStorage,
     Future<void> Function()? onChanged,
+    void Function()? onAutomaticSweep,
     Future<void> Function(PendingSyncAction action, bool confirmed)? onResolved,
   }) : _tokenStorage = tokenStorage,
        _onChanged = onChanged,
+       _onAutomaticSweep = onAutomaticSweep,
        _onResolved = onResolved;
   final Dio _dio;
   final OfflineStore _store;
+  DateTime? _verifyAfter;
+  String? _verifyOwner;
   final TokenStorage? _tokenStorage;
   final Future<void> Function()? _onChanged;
+  final void Function()? _onAutomaticSweep;
   final Future<void> Function(PendingSyncAction action, bool confirmed)?
   _onResolved;
   static const types = {
@@ -99,8 +111,8 @@ class RecoveryReviewRepository {
     };
     final actionType = action.type == 'sales.attempt' ? 'sales.create' : action.type;
     if (action.type == 'sales.attempt') {
-      summary['clientRequestId'] ??= action.idempotencyKey ?? action.entityId;
-      if (summary['clientRequestId'] == null) {
+      summary['clientRequestId'] ??= SaleAttemptReconciler.requestIdOf(action);
+      if ((summary['clientRequestId'] ?? '').toString().trim().isEmpty) {
         throw ApiException('No se pudo identificar el cobro original.');
       }
     }
@@ -136,13 +148,75 @@ class RecoveryReviewRepository {
     };
   }
 
-  Future<void> submit(PendingSyncAction action) => _owned((owner) async {
+  Future<void> submit(PendingSyncAction action) => _submit(action,false);
+
+  Future<void> submitBeforeCheckout(PendingSyncAction action) => _submit(action,true);
+
+  Future<void> _submit(PendingSyncAction action,bool beforeCheckout) => _owned((owner) async {
     if (action.companyId != owner.companyId || action.userId != owner.userId) {
       throw ApiException('La incidencia pertenece a otra sesión.');
     }
     final body = requestFor(action);
-    final result = await _dio.post('/recovery/reviews', data: body);
+    late Response<dynamic> result;
+    try {
+      result = await _dio.post('/recovery/reviews', data: body,
+        options:Options(headers:const {'X-Recovery-Closure-Version':'1'},
+          receiveTimeout:beforeCheckout?const Duration(seconds:5):null,
+          extra:{'skipLoader':true,if(beforeCheckout)'disableRetry':true}));
+    } on DioException catch(error) {
+      if(error.response?.statusCode!=409 || body['actionType']!='sales.create' || body['expectedAmount']==null)rethrow;
+      final proof=await _dio.post('/recovery/reviews/registration/${Uri.encodeComponent(body['operationId'] as String)}/reconcile',
+        data:body,options:Options(headers:const {'X-Recovery-Closure-Version':'1'},
+          receiveTimeout:Duration(seconds:beforeCheckout?5:15),extra:const {'disableRetry':true,'skipLoader':true}));
+      final data=proof.data;
+      if(data is! Map || data['companyId']!=owner.companyId || data['sourceUserId']!=owner.userId ||
+          data['actionType']!=body['actionType'] || data['operationId']!=body['operationId'] ||
+          data['originalSessionId']!=body['originalSessionId'] || data['expectedAmount'] is! num ||
+          !(data['expectedAmount'] as num).isFinite ||
+          ((data['expectedAmount'] as num)-(body['expectedAmount'] as num)).abs()>0.005) {
+        throw ApiException('La comprobación no corresponde al intento original. Se conserva para revisión.');
+      }
+      if({'RESOLVED_UNREGISTERED','RESOLVED_NOT_PERFORMED'}.contains(data['status'])) {
+        await _attach(owner,data,closedActionId:action.id);
+      } else if(data['sourceActionId']==action.id) {
+        await _attach(owner,data);
+      } else if(!{'OPEN','REVIEWING','RESOLVED_REGISTERED'}.contains(data['status'])) {
+        rethrow;
+      }
+      return;
+    }
     await _attach(owner, result.data);
+  });
+
+  /// Evidence-only sweep: also reaches server cases without a local journal.
+  Future<String?> reconcilePage(String? cursor) => _owned((owner) async {
+    final response = await _dio.post('/recovery/reviews/reconcile',
+      queryParameters: {if (cursor != null) 'cursor': cursor},
+      options: Options(receiveTimeout: const Duration(seconds: 15),
+        extra: const {'disableRetry': true, 'skipLoader': true}));
+    final value = response.data;
+    if (value is! Map || value['items'] is! List ||
+        (value['nextCursor'] != null && value['nextCursor'] is! String)) {
+      throw ApiException('No pudimos comprobar las revisiones automáticas.');
+    }
+    final current = await (_tokenStorage ?? TokenStorage()).getUserSnapshot();
+    if (current?.companyId != owner.companyId || current?.id != owner.userId) {
+      throw ApiException('La sesión cambió durante la comprobación.');
+    }
+    // Validate the whole page before attaching any local result.
+    for (final row in value['items'] as List) {
+      if (row is! Map || row['companyId'] != owner.companyId ||
+          (current?.role != 'ADMIN' && row['sourceUserId'] != owner.userId)) {
+        throw ApiException('La respuesta no corresponde a esta cuenta.');
+      }
+    }
+    for (final row in value['items'] as List) {
+      if (row['sourceUserId'] == owner.userId) await _attach(owner, row);
+    }
+    if ((value['items'] as List).any((row) => row['status'] == 'RESOLVED_REGISTERED' || row['status'] == 'RESOLVED_UNREGISTERED')) {
+      _onAutomaticSweep?.call();
+    }
+    return value['nextCursor'] as String?;
   });
 
   /// One user action: preserve an idempotent administrative snapshot, then
@@ -154,7 +228,8 @@ class RecoveryReviewRepository {
             action.userId != owner.userId) {
           throw ApiException('Solo el administrador de esta cuenta puede comprobar la operación.');
         }
-        final response = await _dio.post('/recovery/reviews', data: requestFor(action));
+        final response = await _dio.post('/recovery/reviews', data: requestFor(action),
+          options:Options(headers:const {'X-Recovery-Closure-Version':'1'}));
         await _attach(owner, response.data);
         return Map<String, dynamic>.from(response.data as Map);
       });
@@ -208,8 +283,39 @@ class RecoveryReviewRepository {
     return rows;
   });
 
-  Future<void> verify(String id) => _owned((owner) async {
-    final response = await _dio.post('/recovery/reviews/$id/verify');
+  Future<void> verify(String id) async {
+    await verifyEvidence(id);
+  }
+
+  Future<Map<String, dynamic>> verifyEvidence(String id) => _owned((owner,
+  ) async {
+    final key = '${owner.companyId}/${owner.userId}';
+    if (_verifyOwner != key) {
+      _verifyOwner = key;
+      _verifyAfter = null;
+    }
+    if (_verifyAfter?.isAfter(DateTime.now().toUtc()) == true) {
+      throw ApiException(
+        'El servidor pidió esperar. Los pendientes siguen guardados.',
+      );
+    }
+    late Response<dynamic> response;
+    try {
+      response = await _dio.post('/recovery/reviews/$id/verify',
+        options: Options(
+          receiveTimeout: const Duration(seconds: 10),
+          extra: const {'disableRetry': true, 'skipLoader': true},
+        ),
+      );
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 429) {
+        _verifyAfter = DateTime.now().toUtc().add(
+          parseRetryAfter(error.response?.headers.value('retry-after')) ??
+              const Duration(minutes: 1),
+        );
+      }
+      rethrow;
+    }
     if (response.data is! Map ||
         response.data['id'] != id ||
         response.data['companyId'] != owner.companyId) {
@@ -218,6 +324,74 @@ class RecoveryReviewRepository {
     if (response.data['sourceUserId'] == owner.userId) {
       await _attach(owner, response.data);
     }
+    return Map<String, dynamic>.from(response.data as Map);
+  });
+
+  bool _checkingAll = false;
+  static bool _hasClosureProof(Map value, {required String companyId,
+      required String sourceUserId, required String operationId, required num? expectedAmount}) {
+    final proof=value['registrationClosure'];
+    return {'RESOLVED_UNREGISTERED','RESOLVED_NOT_PERFORMED'}.contains(value['status']) && value['financiallyConfirmed']==false &&
+        value['retryFinancialOperation']==false && value['registeredEntityId']==null &&
+        matchesSaleRegistrationClosure(proof,companyId:companyId,sourceUserId:sourceUserId,
+          operationId:operationId,expectedAmount:expectedAmount);
+  }
+  Future<({int checked, int confirmed, int closed, int kept})> verifyAll(
+    List<Map<String, dynamic>> rows, {
+    required Future<bool> Function() isCurrentOwner,
+    bool Function()? cancelled,
+    void Function(int checked, int total)? progress,
+  }) => _owned((owner) async {
+    final selected = {
+      for (final row in rows)
+        if (row['companyId'] == owner.companyId &&
+            row['needsIntervention'] == true &&
+            row['id'] is String)
+          row['id'] as String: row,
+    }.values.take(500).toList();
+    if (_checkingAll) return (checked: 0, confirmed: 0, closed: 0, kept: selected.length);
+    _checkingAll = true;
+    var checked = 0, confirmed = 0, closed = 0;
+    try {
+      for (final row in selected) {
+        final user = await (_tokenStorage ?? TokenStorage()).getUserSnapshot();
+        if (cancelled?.call() == true ||
+            user?.role != 'ADMIN' ||
+            user?.id != owner.userId ||
+            user?.companyId != owner.companyId ||
+            !await isCurrentOwner()) {
+          break;
+        }
+        // Stop on the first failed request. Already confirmed cases stay saved;
+        // untouched cases remain pending for a later pass.
+        try {
+          final proof = await verifyEvidence(row['id'] as String);
+          checked++;
+          if (proof['status'] == 'RESOLVED_REGISTERED' &&
+              proof['financiallyConfirmed'] == true &&
+              proof['registeredEntityId'] is String &&
+              (proof['registeredEntityId'] as String).isNotEmpty) {
+            confirmed++;
+          } else if (_hasClosureProof(proof,companyId:owner.companyId,
+              sourceUserId:'${row['sourceUserId']}',operationId:'${row['operationId']}',
+              expectedAmount:row['expectedAmount'] is num?row['expectedAmount'] as num:null)) {
+            closed++;
+          }
+          progress?.call(checked, selected.length);
+        } catch (error, stack) {
+          TraceLog.log('recovery', 'batch.verification.paused', error: error, stackTrace: stack);
+          break;
+        }
+      }
+    } finally {
+      _checkingAll = false;
+    }
+    return (
+      checked: checked,
+      confirmed: confirmed,
+      closed: closed,
+      kept: selected.length - confirmed - closed,
+    );
   });
 
   Future<void> decide(Map<String, dynamic> row, String decision, String note) =>
@@ -243,7 +417,7 @@ class RecoveryReviewRepository {
         }
       });
 
-  Future<void> _attach(OperationScope owner, dynamic value) async {
+  Future<void> _attach(OperationScope owner, dynamic value, {String? closedActionId}) async {
     if (value is! Map ||
         value['id'] is! String ||
         (value['id'] as String).isEmpty ||
@@ -263,11 +437,28 @@ class RecoveryReviewRepository {
       limit: null,
     );
     final matching = actions.where(
-      (action) => action.id == value['sourceActionId'],
+      (action) => action.id == (closedActionId??value['sourceActionId']),
     );
+    if(closedActionId==null && _hasClosureProof(value,companyId:owner.companyId,sourceUserId:owner.userId,
+        operationId:'${value['operationId']}',expectedAmount:value['expectedAmount'] is num?value['expectedAmount'] as num:null)) {
+      // A handoff can retire the online journal while retaining its financial
+      // identity in a blocked offline journal. Resolve each owned, idle alias
+      // from the same proof; never interrupt a currently sending/retryable job.
+      for(final alias in actions) {
+        if(alias.id==value['sourceActionId'] || alias.status=='review_resolved' || alias.status=='syncing' ||
+            alias.isAutomaticallyRetryable || !{'sales.attempt','sales.create'}.contains(alias.type)) { continue; }
+        final requestId=alias.type=='sales.attempt'?SaleAttemptReconciler.requestIdOf(alias):
+            (alias.payload['clientRequestId']??alias.idempotencyKey)?.toString();
+        if(requestId==value['operationId'])await _attach(owner,value,closedActionId:alias.id);
+      }
+    }
     if (matching.length != 1) return;
     final action = matching.single;
-    if (action.status == 'review_resolved' || action.status == 'syncing' ||
+    if(closedActionId!=null&&!{'RESOLVED_UNREGISTERED','RESOLVED_NOT_PERFORMED'}.contains(value['status'])) {
+      throw ApiException('Solo un cierre comprobado puede resolver este cambio de diario.');
+    }
+    if ((action.status == 'review_resolved' &&
+            action.payload['needsRecoveryReviewRefresh'] != true) || action.status == 'syncing' ||
         action.isAutomaticallyRetryable) { return; }
     final expected = requestFor(action);
     final amount = value['expectedAmount'];
@@ -285,6 +476,10 @@ class RecoveryReviewRepository {
       );
     }
     final status = value['status'];
+    if(closedActionId!=null&&!_hasClosureProof(value,companyId:owner.companyId,sourceUserId:owner.userId,
+        operationId:expected['operationId'] as String,expectedAmount:wanted is num?wanted:null)) {
+      throw ApiException('El cierre del intento original no tiene una prueba válida. Se conserva para revisión.');
+    }
     if (status == 'RESOLVED_REGISTERED' &&
         (action.type == 'cash.open' || action.type == 'cash.close') &&
         value['registeredEntityId'] is String &&
@@ -303,6 +498,14 @@ class RecoveryReviewRepository {
     final notPerformed =
         status == 'RESOLVED_NOT_PERFORMED' &&
         value['financiallyConfirmed'] == false;
+    final closure = value['registrationClosure'];
+    final unregistered = status == 'RESOLVED_UNREGISTERED' &&
+        (action.type == 'sales.attempt' || action.type == 'sales.create') &&
+        _hasClosureProof(value,companyId:owner.companyId,sourceUserId:owner.userId,
+          operationId:expected['operationId'] as String,expectedAmount:wanted is num?wanted:null);
+    if (status == 'RESOLVED_UNREGISTERED' && !unregistered) {
+      throw ApiException('El cierre del intento no tiene una prueba válida. Se conserva para comprobarlo.');
+    }
     if (confirmed && action.type == 'sales.create') {
       await _store.markOfflineSaleSynced(
         companyId: owner.companyId,
@@ -310,11 +513,19 @@ class RecoveryReviewRepository {
         serverSaleId: value['registeredEntityId'] as String,
       );
     }
+    if ((unregistered || notPerformed) && action.type == 'sales.create') {
+      await _store.markOfflineSaleConflict(companyId:owner.companyId,
+        clientRequestId:expected['operationId'] as String, protectSynced:true,
+        conflict:{'code':'SALE_ATTEMPT_CLOSED_UNREGISTERED',
+          'message':unregistered?'Intento cerrado sin registro. Evidencia conservada; no se repetirá automáticamente.':
+              'Revisión finalizada por el encargado. Evidencia conservada; no se repetirá automáticamente.'});
+    }
+    if (action.status == 'review_resolved' && !confirmed) return;
     if (confirmed || notPerformed) await _onResolved?.call(action, confirmed);
     await _store.updatePendingActionIfUnchanged(
       action,
       action.copyWith(
-        status: confirmed || notPerformed
+        status: confirmed || notPerformed || unregistered
             ? 'review_resolved'
             : 'requires_action',
         permanent: true,
@@ -323,6 +534,8 @@ class RecoveryReviewRepository {
           ...action.payload,
           'recoveryReviewId': value['id'],
           'recoveryReviewStatus': status,
+          if (confirmed || notPerformed || unregistered) 'needsRecoveryReviewRefresh': false,
+          if (unregistered) 'registrationClosure': Map<String,dynamic>.from(closure as Map),
         },
       ),
     );

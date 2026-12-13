@@ -2,6 +2,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:daleventa_pos/core/tax/product_tax_preview_calculator.dart';
 
 void main() {
+  test('NO_TAX explícito no hereda el ITBIS aunque la empresa lo tenga activo', () {
+    for (final included in [true, false]) {
+      final preview = ProductTaxPreviewCalculator.calculate(
+        price: 1000,
+        companyTaxEnabled: true,
+        companyPricesIncludeTax: included,
+        companyDefaultTaxRate: .18,
+        taxPriceMode: 'NO_TAX',
+      );
+      expect(preview.taxAmount, 0);
+      expect(preview.exemptAmount, 1000);
+      expect(preview.finalAmount, 1000);
+      expect(preview.taxable, isFalse);
+    }
+  });
+
   test('apagar impuestos de empresa prevalece sobre tasa y modo guardados en productos', () {
     for (final priceMode in ['TAX_INCLUDED', 'TAX_EXCLUDED']) {
       final preview = ProductTaxPreviewCalculator.calculate(

@@ -123,7 +123,10 @@ final saleAttemptReconcilerProvider = Provider<SaleAttemptReconciler>((ref) {
               checkedAt: DateTime.now().toUtc(),
             ),
           );
-          await store.updatePendingAction(
+          // A publisher or another resolver may have completed this incident
+          // while the lookup was in flight. An observation cannot revive it.
+          await store.updatePendingActionIfUnchanged(
+            action,
             action.copyWith(
               payload: {
                 ...action.payload,

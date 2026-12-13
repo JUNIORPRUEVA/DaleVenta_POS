@@ -16,6 +16,7 @@ import '../../core/offline/pending_sync_action.dart';
 import '../../core/offline/sale_attempt_audit.dart';
 import '../../core/offline/sale_attempt_declaration.dart';
 import '../../core/offline/sale_attempt_reconciliation.dart';
+import '../../core/offline/sale_attempt_batch_recovery.dart';
 import '../../core/offline/sale_attempt_reconciliation_providers.dart';
 import '../../core/offline/sale_attempt_recovery_engine.dart';
 import '../../core/offline/sale_attempt_recovery_providers.dart';
@@ -59,6 +60,9 @@ class _SaleAttemptRecoveryScreenState
   bool _loading = true;
   bool _isAdmin = false;
   bool _synchronizing = false;
+  bool _batchRunning = false;
+  bool _batchCancelled = false;
+  int _batchChecked = 0;
   final Map<String, SaleAttemptReconciliationResult> _checks = {};
   int _loadVersion = 0;
   String? _error;
@@ -198,7 +202,7 @@ class _SaleAttemptRecoveryScreenState
   }
 
   Future<void> _synchronize() async {
-    if (_synchronizing) return;
+    if (_synchronizing || _batchRunning) return;
     setState(() => _synchronizing = true);
     try {
       await ref.read(syncQueueServiceProvider.notifier).processPending();
@@ -219,13 +223,95 @@ class _SaleAttemptRecoveryScreenState
     }
   }
 
+  Future<void> _verifyAll() async {
+    if (_batchRunning || _synchronizing || _busy.isNotEmpty) return;
+    final owner = await ref.read(tokenStorageProvider).getUserSnapshot();
+    if (!mounted || owner?.role != 'ADMIN' || owner?.companyId != _companyId) {
+      return;
+    }
+    setState(() {
+      _batchRunning = true;
+      _batchCancelled = false;
+      _batchChecked = 0;
+    });
+    try {
+      final cachedCases = ref.read(recoveryReviewsProvider).asData;
+      final List<Map<String, dynamic>> companyCases = cachedCases != null
+          ? cachedCases.value : await ref.read(recoveryReviewsProvider.future);
+      final result =
+          await SaleAttemptBatchRecovery(
+            ref.read(saleAttemptReconcilerProvider),
+          ).run(
+            attempts: List.of(_attempts),
+            companyId: owner!.companyId!,
+            userId: owner.id,
+            cancelled: () => !mounted || _batchCancelled,
+            isCurrentOwner: () async {
+              final current = await ref
+                  .read(tokenStorageProvider)
+                  .getUserSnapshot();
+              return mounted &&
+                  current?.role == 'ADMIN' &&
+                  current?.id == owner.id &&
+                  current?.companyId == owner.companyId;
+            },
+            progress: (checked, _) {
+              if (mounted) setState(() => _batchChecked = checked);
+            },
+            onResult: (action, proof) {
+              if (mounted) _checks[action.id] = proof;
+            },
+          );
+      if (result.retryAfter != null) {
+        ref.read(recoveryEngineProvider).noteRateLimit(result.retryAfter);
+      }
+      final remote = result.stopped || result.retryAfter != null || _batchCancelled || !companyCases.any((r) => r['needsIntervention'] == true)
+          ? (checked: 0, confirmed: 0, closed: 0, kept: companyCases.where((r) => r['needsIntervention'] == true).length)
+          : await ref.read(recoveryReviewRepositoryProvider).verifyAll(
+              companyCases,
+              cancelled: () => !mounted || _batchCancelled,
+              isCurrentOwner: () async {
+                final current = await ref.read(tokenStorageProvider).getUserSnapshot();
+                return mounted && current?.role == 'ADMIN' &&
+                    current?.id == owner.id && current?.companyId == owner.companyId;
+              },
+            );
+      ref.invalidate(recoveryReviewsProvider);
+      await _load();
+      if (mounted) {
+        setState(() => _batchRunning = false);
+        await _showInfo(
+          title: 'Comprobación en grupo',
+          body:
+              '${result.automatic} intentos locales confirmados con ventas existentes. ${remote.confirmed} avisos de empresa confirmados. ${remote.closed} intentos cerrados sin registro. Los casos sin prueba suficiente siguen guardados. No se repitió ningún cobro.',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _batchRunning = false);
+        await _showInfo(
+          title: 'Comprobación interrumpida',
+          body: userSafeErrorMessage(
+            error,
+            fallback:
+                'Los pendientes siguen guardados. Puedes continuar después.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _batchRunning = false);
+    }
+  }
+
   Future<void> _verify(PendingSyncAction action) async {
-    if (_busy.contains(action.id)) return;
+    if (_batchRunning || _busy.contains(action.id)) return;
     setState(() => _busy.add(action.id));
     try {
       final reconciler = ref.read(saleAttemptReconcilerProvider);
       final result = await reconciler.verifyThoroughly(action);
-      if (mounted && result != null) setState(() => _checks[action.id] = result);
+      if (mounted && result != null) {
+        setState(() => _checks[action.id] = result);
+      }
       if (!mounted) return;
       if (result == null) {
         await _showInfo(
@@ -677,6 +763,17 @@ class _SaleAttemptRecoveryScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(recoveryReviewRevisionProvider, (previous, next) {
+      if (previous != next && !_batchRunning) _load();
+    });
+    ref.listen(recoveryEngineStateProvider, (previous, next) {
+      final before = previous?.asData?.value;
+      final after = next.asData?.value;
+      if (before?.running == true && after?.running == false &&
+          after?.lastOutcome == RecoveryRunOutcome.completed && !_batchRunning) {
+        _load();
+      }
+    });
     ref.listen(
       authStateProvider.select(
         (state) => (state.user?.companyId, state.user?.id, state.user?.role),
@@ -877,8 +974,20 @@ class _SaleAttemptRecoveryScreenState
                         ],
                         ],
                         if (allClear) const _EmptyCard(),
+                        if (!allClear && !_loading) ...[
+                          OutlinedButton.icon(
+                            onPressed: _batchRunning || _synchronizing || _busy.isNotEmpty ? null : _verifyAll,
+                            icon: const Icon(Icons.playlist_add_check),
+                            label: Text(_batchRunning ? 'Comprobando todos…' : 'Verificar y confirmar todos'),
+                          ),
+                          if (_batchRunning) ...[
+                            const LinearProgressIndicator(),
+                            TextButton(onPressed: () => setState(() => _batchCancelled = true), child: const Text('Detener')),
+                          ],
+                        ],
                         if (!allClear) RecoveryReviewsPanel(
                           localSaleAttemptIds: _attempts.map((a) => a.id).toSet(),
+                          showBatchAction: false,
                         ),
                         if (!allClear && (_companyId ?? '').isNotEmpty)
                           ReconciliationObligationsPanel(
@@ -900,23 +1009,15 @@ class _SaleAttemptRecoveryScreenState
                               'Cobros por confirmar',
                               style: TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            const SizedBox(height: 8),
-                            for (final action in _attempts)
-                              _IncidentCard(
-                                key: ValueKey('sale-incident:${action.id}'),
-                                action: action,
-                                canResolve: _checks[action.id]?.status == SaleAttemptReconciliationStatus.notFound ||
-                                    _checks[action.id]?.status == SaleAttemptReconciliationStatus.definitivelyRejected,
-                                busy: _busy.contains(action.id),
-                                amountText: _amountText(action),
-                                paymentText: _paymentText(action),
-                                onVerify: () => _verify(action),
-                                onNotPerformed: () => _resolveManually(
-                                  action,
-                                  SaleAttemptDecision.manualNotPerformed,
-                                ),
-                                onNewSale: () => _showNewSaleGuidance(action),
+                            if (_attempts.length > 1) ...[
+                              const SizedBox(height: 8),
+                              const Text(
+                                'Comprueba todos contra el historial. Solo se retiran los que coinciden; no se repiten cobros.',
                               ),
+                              if (_batchRunning) Text('Comprobados $_batchChecked de ${_attempts.length} intentos locales'),
+                            ],
+                            const SizedBox(height: 8),
+                            ..._attemptGroups(),
                           ],
                           if (active.isNotEmpty) ...[
                             const SizedBox(height: 20),
@@ -949,6 +1050,43 @@ class _SaleAttemptRecoveryScreenState
         ),
       ),
     );
+  }
+
+  Widget _attemptCard(PendingSyncAction action) => _IncidentCard(
+    key: ValueKey('sale-incident:${action.id}'),
+    action: action,
+    canResolve:
+        _checks[action.id]?.status ==
+            SaleAttemptReconciliationStatus.notFound ||
+        _checks[action.id]?.status ==
+            SaleAttemptReconciliationStatus.definitivelyRejected,
+    busy: _batchRunning || _busy.contains(action.id),
+    amountText: _amountText(action),
+    paymentText: _paymentText(action),
+    onVerify: () => _verify(action),
+    onNotPerformed: () =>
+        _resolveManually(action, SaleAttemptDecision.manualNotPerformed),
+    onNewSale: () => _showNewSaleGuidance(action),
+  );
+
+  List<Widget> _attemptGroups() {
+    if (_attempts.length <= 10) return _attempts.map(_attemptCard).toList();
+    final groups = <String, List<PendingSyncAction>>{};
+    for (final action in _attempts) {
+      final day = action.createdAt.toLocal();
+      final key =
+          '${day.day.toString().padLeft(2, '0')}/${day.month.toString().padLeft(2, '0')}/${day.year} · ${_paymentText(action)}';
+      groups.putIfAbsent(key, () => []).add(action);
+    }
+    return [
+      for (final group in groups.entries)
+        ExpansionTile(
+          key: PageStorageKey('attempt-group:${group.key}'),
+          tilePadding: EdgeInsets.zero,
+          title: Text('${group.key} (${group.value.length})'),
+          children: group.value.map(_attemptCard).toList(),
+        ),
+    ];
   }
 
   Future<void> _checkFinancialAction(PendingSyncAction action) async {

@@ -101,14 +101,14 @@ void main() {
           ]) {
             expect(text, contains(value));
           }
-          expect(text.toUpperCase(), contains('UNIDAD'));
+          expect(text.toUpperCase(), isNot(contains('UNIDAD')));
           expect(
             RegExp('ITBIS').allMatches(text).length,
             1,
             reason: 'El ITBIS térmico se muestra una vez en los totales',
           );
           final rawLines = FullPosEscPosReceiptRenderer().previewLines(receipt);
-          expect(rawLines.join(' ').toUpperCase(), contains('UNIDAD'));
+          expect(rawLines.join(' ').toUpperCase(), isNot(contains('UNIDAD')));
           expect(
             rawLines.where((line) => line.contains('ITBIS:')).length,
             0,

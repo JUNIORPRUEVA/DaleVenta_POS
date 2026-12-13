@@ -655,6 +655,28 @@ uat("POS tradicional — compatibilidad con e-CF (HTTP + PostgreSQL)", () => {
     ).toBe(1);
   });
 
+  it("opening evidence is authenticated, exact and scoped to the original owner", async () => {
+    const tenant=await registerTenant('opening-evidence');
+    const id=await openSession(tenant.token,tenant.companyId,tenant.userId);
+    const endpoint=`/cash/opening-attempts/${id}?openingAmount=0.00`;
+    await http().get(endpoint).expect(401);
+    const open=await http().get(endpoint).set('Authorization',`Bearer ${tenant.token}`).expect(200);
+    expect(open.body).toMatchObject({clientSessionId:id,companyId:tenant.companyId,userId:tenant.userId,status:'CONFIRMED_OPEN',matchesExpected:true});
+    await http().get(`/cash/opening-attempts/${id}`).set('Authorization',`Bearer ${tenant.token}`).expect(400);
+    await http().get(`/cash/opening-attempts/${id}?openingAmount=`).set('Authorization',`Bearer ${tenant.token}`).expect(400);
+    const mismatch=await http().get(`/cash/opening-attempts/${id}?openingAmount=1.00`).set('Authorization',`Bearer ${tenant.token}`).expect(200);
+    expect(mismatch.body.status).toBe('MISMATCH');
+    const foreign=await registerTenant('opening-other-company');
+    const hidden=await http().get(endpoint).set('Authorization',`Bearer ${foreign.token}`).expect(200);
+    expect(hidden.body).toMatchObject({status:'NOT_FOUND',matchesExpected:false,currentSession:null});
+    expect(hidden.body.session).toBeUndefined();
+    const closed=await http().post('/cash/sessions/close').set('Authorization',`Bearer ${tenant.token}`).send({sessionId:id,closingAmount:0});
+    expect([200,201]).toContain(closed.status);
+    const proof=await http().get(endpoint).set('Authorization',`Bearer ${tenant.token}`).expect(200);
+    expect(proof.body.status).toBe('CONFIRMED_CLOSED');
+    expect(await prisma.cashSession.count({where:{companyId:tenant.companyId}})).toBe(1);
+  });
+
   it("con el turno cerrado ninguna de las dos rutas crea la venta", async () => {
     const tenant = await registerTenant("turno-cerrado");
     const sessionId = await openSession(

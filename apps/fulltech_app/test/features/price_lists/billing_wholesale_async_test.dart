@@ -148,9 +148,9 @@ class _PendingPricing extends PriceListsRepository {
     return pending.future;
   }
 
-  void complete(int index, double price) => requests[index].complete(
+  void complete(int index, double price, {bool applied = true}) => requests[index].complete(
     ResolvedPriceLine(
-      applied: true,
+      applied: applied,
       unitPrice: price,
       originalUnitPrice: 100,
       reason: 'test',
@@ -163,6 +163,8 @@ Future<_PendingPricing> _pumpBilling(
   bool expiredSession = false,
   _Responses? responses,
   bool showTicketFooter = false,
+  double initialPrice = 80,
+  double originalPrice = 100,
 }) async {
   SharedPreferences.setMockInitialValues({});
   tester.view.physicalSize = const Size(1280, 900);
@@ -186,13 +188,13 @@ Future<_PendingPricing> _pumpBilling(
     note: '',
     includeItbis: false,
     itbisRate: 0,
-    items: const [
+    items: [
       CotizacionItem(
         productId: _productId,
         nombre: 'Cable de prueba',
         imageUrl: null,
-        unitPrice: 80,
-        originalUnitPrice: 100,
+        unitPrice: initialPrice,
+        originalUnitPrice: originalPrice,
         qty: 1,
       ),
     ],
@@ -429,8 +431,16 @@ void main() {
           )
           .onPressed!();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(pricing.quantities, isEmpty);
+      expect(pricing.quantities, [1]);
+      pricing.complete(0, 80);
+      await tester.pump();
       expect(find.textContaining('70.00'), findsWidgets);
+      _press(tester, 'Sumar unidad');
+      await tester.pump();
+      expect(pricing.quantities, [1, 2]);
+      pricing.complete(1, 75);
+      await tester.pump();
+      expect(find.textContaining('140.00'), findsWidgets);
     },
   );
   testWidgets(
@@ -471,6 +481,65 @@ void main() {
       expect(find.textContaining('180.00'), findsNothing);
     },
   );
+
+  testWidgets('a pending tier response cannot erase a newer manual discount', (tester) async {
+    final pricing = await _pumpBilling(tester);
+    _press(tester, 'Sumar unidad');
+    await tester.pump();
+    final line = find.ancestor(of: find.byTooltip('Quitar de la venta'), matching: find.byType(InkWell));
+    tester.widgetList<InkWell>(line).singleWhere((widget) => widget.onDoubleTap != null).onDoubleTap!();
+    await tester.pump(const Duration(milliseconds: 300));
+    final fields = find.descendant(of: find.byType(Dialog), matching: find.byType(TextField));
+    await tester.enterText(fields.last, '30');
+    tester.widget<FilledButton>(find.descendant(of: find.byType(Dialog), matching: find.byType(FilledButton))).onPressed!();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(pricing.quantities, [2, 2]);
+    pricing.complete(0, 90);
+    await tester.pump();
+    pricing.complete(1, 80);
+    await tester.pump();
+    expect(find.textContaining('140.00'), findsWidgets);
+    expect(find.textContaining('180.00'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final scenario in [(price: .99, percent: 5, total: '94.00'), (price: .29, percent: 50, total: '15.00')]) {
+  testWidgets('percentage discount ${scenario.percent} rounds the commercial unit before multiplying quantity', (tester) async {
+    final pricing = await _pumpBilling(tester, initialPrice: scenario.price, originalPrice: scenario.price);
+    final line = find.ancestor(of: find.byTooltip('Quitar de la venta'), matching: find.byType(InkWell));
+    tester.widgetList<InkWell>(line).singleWhere((widget) => widget.onDoubleTap != null).onDoubleTap!();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('%'));
+    await tester.pump();
+    final fields = find.descendant(of: find.byType(Dialog), matching: find.byType(TextField));
+    await tester.enterText(fields.first, '100');
+    await tester.enterText(fields.last, '${scenario.percent}');
+    tester.widget<FilledButton>(find.descendant(of: find.byType(Dialog), matching: find.byType(FilledButton))).onPressed!();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(pricing.quantities, [100]);
+    pricing.complete(0, 80);
+    await tester.pump();
+    expect(find.textContaining(scenario.total), findsWidgets);
+    expect(find.textContaining('94.05'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+  }
+
+  testWidgets('leaving a higher wholesale tier does not invent a manual discount', (tester) async {
+    final pricing = await _pumpBilling(tester);
+    _press(tester, 'Sumar unidad');
+    await tester.pump();
+    pricing.complete(0, 120);
+    await tester.pump();
+    expect(find.textContaining('240.00'), findsWidgets);
+    _press(tester, 'Restar unidad');
+    await tester.pump();
+    pricing.complete(1, 100, applied: false);
+    await tester.pump();
+    expect(find.textContaining('100.00'), findsWidgets);
+    expect(find.textContaining('Descuento:'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'removing a line prevents its pending response from restoring it',

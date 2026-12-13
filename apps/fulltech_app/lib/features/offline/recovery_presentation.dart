@@ -40,6 +40,7 @@ String recoveryActionMessage(PendingSyncAction action) {
 String recoveryReviewStatus(Object? value) => switch (value) {
   'RESOLVED_REGISTERED' => 'Registro comprobado',
   'RESOLVED_NOT_PERFORMED' => 'No realizada · decisión del encargado',
+  'RESOLVED_UNREGISTERED' => 'Intento cerrado sin registro · evidencia conservada',
   'REVIEWING' => 'En revisión',
   _ => 'Pendiente de revisión',
 };

@@ -210,7 +210,10 @@ describe("mapeador DOSA — catálogos fiscales corregidos", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     const item = result.draft.body.detallesItems[0];
-    expect(item.montoItem).toBe("90.00");
+    expect(item.montoItem).toBe("100.00");
+    expect(result.draft.body.descuentosORecargos?.descuentoORecargo).toEqual([
+      expect.objectContaining({ tipoAjuste: "D", montoDescuentooRecargo: "10.00", indicadorFacturacionDescuentooRecargo: 1 }),
+    ]);
     expect(result.draft.body.encabezado.totales.MontoGravadoI1).toBe("90.00");
     expect(result.draft.body.encabezado.totales.TotalITBIS).toBe("16.20");
   });

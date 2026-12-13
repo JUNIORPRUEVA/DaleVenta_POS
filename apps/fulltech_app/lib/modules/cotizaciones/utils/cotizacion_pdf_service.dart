@@ -121,8 +121,8 @@ CotizacionPdfViewData buildCotizacionPdfViewData({
                 price: item.unitPrice,
                 quantity: item.qty,
                 taxTreatment: item.taxTreatment,
-                taxRate: item.taxRate > 0 ? item.taxRate : null,
-                taxPriceMode: item.taxPriceMode.trim().toUpperCase() == 'NO_TAX'
+                taxRate: item.effectiveTaxRate,
+                taxPriceMode: item.taxPriceMode.trim().isEmpty
                     ? cotizacion.fiscalPriceMode
                     : item.taxPriceMode,
               ),
@@ -174,9 +174,12 @@ CotizacionPdfViewData buildCotizacionPdfViewData({
             : 0.0;
         final treatment = _normalizeTaxTreatment(item.taxTreatment);
         final taxLabel = fiscal
-            ? item.taxExempt || item.exemptAmount > 0 || treatment == 'EXEMPT'
+            ? (calculatedPreview?.exempt ??
+                      (item.taxExempt ||
+                          item.exemptAmount > 0 ||
+                          treatment == 'EXEMPT'))
                   ? 'Exento'
-                  : item.taxIncluded
+                  : (calculatedPreview?.priceIncludesTax ?? item.taxIncluded)
                   ? 'Gravado incl.'
                   : 'Gravado + ITBIS'
             : cotizacion.includeItbis

@@ -77,6 +77,22 @@ class _ReviewApi implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _BatchReviewApi implements HttpClientAdapter {
+  final paths = <String>[];
+  @override
+  Future<ResponseBody> fetch(RequestOptions options, Stream<Uint8List>? stream,
+      Future<void>? cancelFuture) async {
+    paths.add(options.path);
+    expect(options.path, '/recovery/reviews/company-case/verify');
+    return ResponseBody.fromString(jsonEncode({
+      'id':'company-case','companyId':_company,'sourceUserId':'other-cashier',
+      'status':'RESOLVED_REGISTERED','financiallyConfirmed':true,'registeredEntityId':'existing-company-sale',
+    }),200,headers:{Headers.contentTypeHeader:['application/json']});
+  }
+  @override
+  void close({bool force=false}) {}
+}
+
 UserModel _user({String role = 'ADMIN'}) => UserModel(
   id: _userId,
   email: 'owner@fullpos.local',
@@ -256,13 +272,14 @@ void main() {
   }
 
   Widget app(SaleAttemptReconciler reconciler, {String role = 'ADMIN',
-      RecoveryReviewRepository? repository, GoRouter? router}) {
+      RecoveryReviewRepository? repository, GoRouter? router,
+      List<Map<String,dynamic>> reviews = const []}) {
     return ProviderScope(
       overrides: [
         authStateProvider.overrideWith((ref) => _Auth(ref, _user(role: role))),
         if (repository != null) recoveryReviewRepositoryProvider.overrideWithValue(repository),
         recoveryReviewsProvider.overrideWith(
-          (ref) async => <Map<String, dynamic>>[],
+          (ref) async => reviews,
         ),
         tokenStorageProvider.overrideWithValue(_FakeTokenStorage(_user(role: role))),
         saleAttemptReconcilerProvider.overrideWithValue(reconciler),
@@ -676,6 +693,136 @@ void main() {
       });
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  }
+
+  testWidgets('one page button verifies local and company cases without financial replay', (tester) async {
+    await tester.runAsync(seedAttempt);
+    final adapter=_BatchReviewApi();
+    final dio=Dio()..httpClientAdapter=adapter;
+    addTearDown(()=>dio.close(force:true));
+    final repository=RecoveryReviewRepository(dio,OfflineStore.instance,tokenStorage:_FakeTokenStorage(_user()));
+    final reconciler=buildReconciler(response:(id)=>{'status':'CONFIRMED','clientRequestId':id,
+      'matchesExpected':true,'sale':{'id':'existing-local-sale','totalSold':1305}});
+    await tester.runAsync(()async{
+      await tester.pumpWidget(app(reconciler,repository:repository,reviews:[{
+        'id':'company-case','companyId':_company,'sourceUserId':'other-cashier',
+        'sourceActionId':'company-attempt','actionType':'sales.create','needsIntervention':true,'status':'OPEN',
+      }]));
+      await Future<void>.delayed(const Duration(milliseconds:600));
+    });
+    await tester.pumpAndSettle();
+    final button=find.text('Verificar y confirmar todos');
+    expect(button,findsOneWidget);
+    await tester.ensureVisible(button);
+    await tester.runAsync(()async{
+      await tester.tap(button);await Future<void>.delayed(const Duration(seconds:2));
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 intentos locales confirmados'),findsOneWidget);
+    expect(find.textContaining('1 avisos de empresa confirmados'),findsOneWidget);
+    expect(adapter.paths,['/recovery/reviews/company-case/verify']);
+    await tester.runAsync(()async{
+      expect(await OfflineStore.instance.listUnresolvedSaleAttempts(companyId:_company,userId:_userId),isEmpty);
+    });
+    expect(tester.takeException(),isNull);
+  });
+
+  testWidgets('background confirmation removes stale screen rows without a manual refresh', (tester) async {
+    await tester.runAsync(seedAttempt);
+    final reconciler=buildReconciler(response:(id)=>{'status':'CONFIRMED','clientRequestId':id,
+      'matchesExpected':true,'sale':{'id':'existing-background-sale','totalSold':1305}});
+    await mount(tester,reconciler);await tester.pumpAndSettle();
+    expect(find.text('Cobros por confirmar'),findsOneWidget);
+    final container=ProviderScope.containerOf(tester.element(find.byType(SaleAttemptRecoveryScreen)));
+    await tester.runAsync(()async{
+      final original=(await OfflineStore.instance.listUnresolvedSaleAttempts(companyId:_company,userId:_userId)).single;
+      await reconciler.verify(original);
+      container.read(recoveryReviewRevisionProvider.notifier).state++;
+      await Future<void>.delayed(const Duration(milliseconds:600));
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Cobros por confirmar'),findsNothing);
+    expect(find.text('Todo en orden'),findsOneWidget);
+    expect(tester.takeException(),isNull);
+  });
+
+  for (final width in [390.0, 1280.0]) {
+    testWidgets(
+      'ninety existing sales: grouped button confirms all at width $width',
+      (tester) async {
+        tester.view.physicalSize = Size(width, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final store = OfflineStore.instance;
+        await tester.runAsync(() async {
+        await seedAttempt();
+        final original = (await store.listUnresolvedSaleAttempts(
+          companyId: _company,
+          userId: _userId,
+        )).single;
+        for (var i = 1; i < 90; i++) {
+          await store.putPendingAction(
+            PendingSyncAction.fromMap({...original.toMap(),
+              'id':'sales.attempt:batch-$i','idempotencyKey':'batch-$i','entityId':'batch-$i'}),
+            requireDatabase: true,
+          );
+        }
+        });
+        final reconciler = buildReconciler(
+          response: (id) => {
+            'status': 'CONFIRMED',
+            'clientRequestId': id,
+            'matchesExpected': true,
+            'sale': {'id': 'sale-$id', 'totalSold': 1305},
+          },
+        );
+        await mount(tester, reconciler);
+        await tester.pumpAndSettle();
+        final button = find.text('Verificar y confirmar todos');
+        expect(button, findsOneWidget);
+        await tester.ensureVisible(button);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.runAsync(() async {
+          final view = WidgetsBinding.instance.renderViews.first;
+          // ignore: invalid_use_of_protected_member
+          final picture = await (view.layer! as OffsetLayer).toImage(
+            view.paintBounds,
+          );
+          final bytes = await picture.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          final directory = Directory('../../.uat/evidence/cash-batch');
+          await directory.create(recursive: true);
+          await File(
+            '${directory.path}/batch-${width.toInt()}.png',
+          ).writeAsBytes(bytes!.buffer.asUint8List());
+          picture.dispose();
+          await tester.tap(button);
+          await Future<void>.delayed(const Duration(seconds: 2));
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('90 intentos locales confirmados con ventas existentes'),
+          findsOneWidget,
+        );
+        await tester.runAsync(() async {
+          expect(
+            await store.listUnresolvedSaleAttempts(
+              companyId: _company,
+              userId: _userId,
+            ),
+            isEmpty,
+          );
+          expect(
+            await store.listSaleAttemptAudit(companyId: _company, limit: 200),
+            hasLength(90),
+          );
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
   }
 
   testWidgets('empty state has only a check and Todo en orden', (tester) async {

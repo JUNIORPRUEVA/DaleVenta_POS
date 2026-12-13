@@ -26,6 +26,7 @@ import '../../../core/offline/sale_attempt_audit.dart';
 import '../../../core/offline/pending_sync_action.dart';
 import '../../../core/offline/sync_queue_service.dart';
 import '../../../core/offline/pos_sale_identity.dart';
+import '../../../core/offline/recovery_review_repository.dart';
 import '../../../core/usage/client_telemetry_headers.dart';
 import '../../../features/warehouses/data/warehouse_repository.dart';
 import '../../cash/cash_repository.dart';
@@ -1127,6 +1128,34 @@ class VentasRepository {
     }
   }
 
+  Future<int> _checkoutTicketRevision({required String companyId,
+    required String userId, required String deviceId, required String ticketId}) async {
+    Future<int> revision() => _offlineStore.saleAttemptRevisionForTicket(
+      companyId:companyId,userId:userId,deviceId:deviceId,ticketId:ticketId);
+    final currentRevision=await revision();
+    final key=posSaleRequestId(companyId:companyId,userId:userId,
+      deviceId:deviceId,ticketId:ticketId,attemptRevision:currentRevision);
+    if(key==null)return currentRevision;
+    final actions=await _offlineStore.listPendingActions(companyId:companyId,
+      userId:userId,limit:null,includeUnscoped:false);
+    final blocked=actions.where((action)=>action.idempotencyKey==key &&
+      (action.type=='sales.attempt'||action.type=='sales.create') &&
+      action.status!='review_resolved' && action.status!='syncing' &&
+      !action.isAutomaticallyRetryable && action.payload['posTicketId']==ticketId &&
+      action.payload['deviceFingerprint']==deviceId);
+    if(blocked.length!=1)return currentRevision;
+    // Query only this ticket's original evidence. Never send the old sale or
+    // create a new identity merely because a remote lookup failed.
+    try {
+      await RecoveryReviewRepository(_dio,_offlineStore,tokenStorage:_tokenStorage,
+        onChanged:_syncQueue.refreshStats).submitBeforeCheckout(blocked.single);
+    } catch(error,stack) {
+      TraceLog.log('recovery','checkout.verification.deferred',error:error,stackTrace:stack);
+    }
+    await _assertCurrentOwner();
+    return revision();
+  }
+
   Future<SaleModel?> createSale({
     String? sourceQuotationId,
     String? customerId,
@@ -1163,6 +1192,10 @@ class VentasRepository {
     if (items.isEmpty) {
       throw ApiException('Agrega al menos un item');
     }
+    if (const ['E31', 'E32'].contains(fiscalVoucherType?.trim().toUpperCase()) &&
+        items.any((item) => (item.qty * 100 - (item.qty * 100).round()).abs() > 0.000001)) {
+      throw ApiException('El comprobante electrónico admite cantidades con hasta dos decimales. Revisa las cantidades antes de cobrar; no se redondearán automáticamente.');
+    }
     // Validate before creating any durable attempt. The UI's initial check may
     // be obsolete by the time the payment dialog is confirmed.
     if (const ['E31', 'E32'].contains(fiscalVoucherType?.trim().toUpperCase()) &&
@@ -1177,9 +1210,11 @@ class VentasRepository {
     final occurredAt = DateTime.now().toUtc();
     final syncIdentity = await _resolveSaleSyncIdentity();
     final owner = await _tokenStorage.getUserSnapshot();
+    final pinOnlyManualPrice = items.any((item) => item.manualUnitPriceOverride) &&
+        owner?.role?.toUpperCase() != 'ADMIN' && owner?.userPermissions['applyDiscounts'] != true;
     final attemptRevision = (clientTicketId ?? '').trim().isEmpty
         ? 0
-        : await _offlineStore.saleAttemptRevisionForTicket(
+        : await _checkoutTicketRevision(
             companyId: owner?.companyId?.trim() ?? '',
             userId: owner?.id.trim() ?? '',
             deviceId: syncIdentity.deviceFingerprint?.trim() ?? '',
@@ -1262,8 +1297,15 @@ class VentasRepository {
     if (const [
       'E31',
       'E32',
-    ].contains(fiscalVoucherType?.trim().toUpperCase())) {
-      await ensureEcfConnection(_dio);
+    ].contains(fiscalVoucherType?.trim().toUpperCase()) || pinOnlyManualPrice) {
+      try {
+        await ensureEcfConnection(_dio);
+      } on EcfConnectionException {
+        if (pinOnlyManualPrice) {
+          throw ApiException('El precio manual autorizado con PIN requiere conexión para verificar el permiso antes de cobrar. Conserva el ticket.');
+        }
+        rethrow;
+      }
     }
 
     String? remoteAttemptId;
@@ -1394,6 +1436,12 @@ class VentasRepository {
           await _syncQueue.refreshStats();
           throw ApiException('Selecciona Producto o Servicio en cada partida manual antes de cobrar con comprobante electrónico.');
         }
+        if (outcome == SaleOutcomeClass.definitivelyRejected &&
+            saleFailureCode(e.response?.data) == 'ECF_SALE_TOTALS_MISMATCH') {
+          throw ApiException(
+            'No se registró la venta. Revisa el descuento y los importes antes de volver a cobrar.',
+          );
+        }
         throw ApiErrorMapper.fromDio(
           e,
           fallbackMessage: 'No se pudo guardar la venta',
@@ -1408,6 +1456,9 @@ class VentasRepository {
               : 'Necesitas internet para emitir una factura con comprobante fiscal (NCF). Conserva el carrito y conecta este equipo antes de continuar.',
           e.response?.statusCode,
         );
+      }
+      if (pinOnlyManualPrice) {
+        throw ApiException('No se confirmó el cobro con precio manual. Consulta el historial o el Centro de recuperación antes de repetirlo; el PIN no se guarda para sincronización.');
       }
       final user = await _tokenStorage.getUserSnapshot();
       final companyId = user?.companyId?.trim();

@@ -68,18 +68,6 @@ class ThermalReceiptViewModel {
   final String? originalNote;
   final bool isCopy;
 
-  /// Keep fiscal units outside the item table, without shrinking descriptions.
-  String? get unitLegend {
-    if (ecf == null) return null;
-    final units = items.map((item) => (item.unitLabel ?? '').trim()).toList();
-    if (units.every((unit) => unit.isEmpty)) return null;
-    if (units.every((unit) => unit == units.first)) {
-      return 'Unidad de medida: ${units.first}';
-    }
-    return 'Unidades por ítem: ${[for (var index = 0; index < units.length; index++)
-      if (units[index].isNotEmpty) '${index + 1}: ${units[index]}'].join(' · ')}';
-  }
-
   factory ThermalReceiptViewModel.fromTicketData({
     required TicketData data,
     required CompanyInfo company,

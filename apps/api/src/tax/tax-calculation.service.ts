@@ -75,11 +75,11 @@ export class TaxCalculationService {
       if (unitPrice.lt(0)) {
         throw new BadRequestException(`Precio invalido en linea #${index + 1}.`);
       }
-      const grossAmount = quantity.mul(unitPrice);
+      const grossAmount = this.roundMoney(quantity.mul(unitPrice));
       const lineDiscount = Prisma.Decimal.min(
         Prisma.Decimal.max(this.money(line.discountAmount ?? 0), new Prisma.Decimal(0)),
         grossAmount,
-      );
+      ).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
       const netBeforeGlobalDiscount = grossAmount.minus(lineDiscount);
       return { line, index, quantity, unitPrice, grossAmount, lineDiscount, netBeforeGlobalDiscount };
     });
@@ -92,16 +92,33 @@ export class TaxCalculationService {
       (sum, entry) => sum.plus(entry.netBeforeGlobalDiscount),
       new Prisma.Decimal(0),
     );
-    const requestedGlobalDiscount = this.money(input.globalDiscountAmount ?? 0);
+    const requestedGlobalDiscount = this.roundMoney(this.money(input.globalDiscountAmount ?? 0));
     const globalDiscount = Prisma.Decimal.min(
       Prisma.Decimal.max(requestedGlobalDiscount, new Prisma.Decimal(0)),
       globalDiscountBase,
     );
 
+    const shares = grossLines.map((entry) => {
+      const denominator = BigInt(globalDiscountBase.mul(100).toFixed(0));
+      const numerator = BigInt(entry.netBeforeGlobalDiscount.mul(100).toFixed(0)) *
+        BigInt(globalDiscount.mul(100).toFixed(0));
+      const cents = denominator > 0n ? numerator / denominator : 0n;
+      const amount = new Prisma.Decimal(cents.toString()).div(100);
+      const remainder = new Prisma.Decimal((denominator > 0n ? numerator % denominator : 0n).toString());
+      return { index: entry.index, amount, remainder };
+    });
+    const remainingCents = globalDiscount.minus(shares.reduce(
+      (sum, share) => sum.plus(share.amount), new Prisma.Decimal(0),
+    )).mul(100).toNumber();
+    const orderedShares = [...shares].sort((a, b) =>
+      b.remainder.comparedTo(a.remainder) || a.index - b.index,
+    );
+    for (let index = 0; index < remainingCents; index++) {
+      orderedShares[index].amount = orderedShares[index].amount.plus("0.01");
+    }
+
     const discountedLines = grossLines.map((entry) => {
-      const proportionalGlobalDiscount = globalDiscountBase.gt(0)
-        ? entry.netBeforeGlobalDiscount.div(globalDiscountBase).mul(globalDiscount)
-        : new Prisma.Decimal(0);
+      const proportionalGlobalDiscount = shares[entry.index].amount;
       const discountAmount = entry.lineDiscount.plus(proportionalGlobalDiscount);
       const netAmount = entry.grossAmount.minus(discountAmount);
 
@@ -166,6 +183,7 @@ export class TaxCalculationService {
     });
 
     this.allocateIncludedTaxRemainders(mutable);
+    this.allocateAddedTaxRemainders(mutable);
 
     const lines = mutable.map(({ exactBase, exactTax, rateKey, baseRemainder, ...line }) => line);
     const totals = lines.reduce(
@@ -254,10 +272,20 @@ export class TaxCalculationService {
       if (difference.eq(0)) continue;
 
       const direction = difference.gt(0) ? new Prisma.Decimal(0.01) : new Prisma.Decimal(-0.01);
+      const exactRemainder = (line: MutableLine) => {
+        const rateText = line.taxRate.toFixed();
+        const parts = rateText.split(".");
+        const scale = 10n ** BigInt(parts[1]?.length ?? 0);
+        const rateInteger = BigInt(parts.join(""));
+        const denominator = scale + rateInteger;
+        const numerator = BigInt(line.lineTotal.mul(100).toFixed(0)) * scale;
+        return { numerator: numerator - BigInt(line.taxableBase.mul(100).toFixed(0)) * denominator, denominator };
+      };
       const ordered = [...bucket].sort((a, b) => {
-        const remainderCompare = difference.gt(0)
-          ? b.baseRemainder.comparedTo(a.baseRemainder)
-          : a.baseRemainder.comparedTo(b.baseRemainder);
+        const left = exactRemainder(a), right = exactRemainder(b);
+        const comparison = left.numerator * right.denominator - right.numerator * left.denominator;
+        const sign = comparison === 0n ? 0 : comparison > 0n ? 1 : -1;
+        const remainderCompare = difference.gt(0) ? -sign : sign;
         return remainderCompare || a.index - b.index;
       });
 
@@ -270,6 +298,43 @@ export class TaxCalculationService {
         difference = this.roundMoney(difference.minus(direction));
         cursor += 1;
       }
+    }
+  }
+
+  private allocateAddedTaxRemainders(lines: MutableLine[]) {
+    const groups = new Map<string, MutableLine[]>();
+    for (const line of lines) {
+      if (line.taxExempt || line.taxIncluded) continue;
+      const group = groups.get(line.rateKey) ?? [];
+      group.push(line);
+      groups.set(line.rateKey, group);
+    }
+    for (const group of groups.values()) {
+      const targetTax = this.roundMoney(group.reduce(
+        (sum, line) => sum.plus(line.exactTax), new Prisma.Decimal(0),
+      ));
+      const currentTax = group.reduce(
+        (sum, line) => sum.plus(line.taxAmount), new Prisma.Decimal(0),
+      );
+      const cents = targetTax.minus(currentTax).mul(100).toNumber();
+      if (cents === 0) continue;
+      const step = new Prisma.Decimal(cents > 0 ? "0.01" : "-0.01");
+      const ordered = [...group].sort((a, b) => {
+        const aRemainder = a.exactTax.minus(a.taxAmount);
+        const bRemainder = b.exactTax.minus(b.taxAmount);
+        return (cents > 0 ? bRemainder.comparedTo(aRemainder)
+          : aRemainder.comparedTo(bRemainder)) || a.index - b.index;
+      });
+      let remaining = Math.abs(cents);
+      for (const line of ordered) {
+        if (remaining === 0) break;
+        if (line.taxAmount.plus(step).lt(0)) continue;
+        line.taxAmount = this.roundMoney(line.taxAmount.plus(step));
+        line.lineTotal = this.roundMoney(line.taxableBase.plus(line.taxAmount));
+        line.roundingAdjustment = this.roundMoney(line.roundingAdjustment.plus(step));
+        remaining--;
+      }
+      if (remaining !== 0) throw new BadRequestException("No se pudo distribuir el redondeo del impuesto.");
     }
   }
 

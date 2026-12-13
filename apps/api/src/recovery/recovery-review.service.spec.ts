@@ -11,17 +11,22 @@ describe('Recovery review: conserved evidence and strict financial confirmation'
   let db:any;
   let row:any;
   let service:RecoveryReviewService;
+  const autoCloseBefore=process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED;
+  afterEach(()=>{if(autoCloseBefore===undefined)delete process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED;
+    else process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED=autoCloseBefore;});
   beforeEach(()=>{
+    delete process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED;
     row={id,companyId,sourceUserId:userId,sourceActionId:'cash.movement:one',actionType:'cash.movement',
       operationId:'one',originalSessionId:sessionId,expectedAmount:new Prisma.Decimal(7),
-      payloadSummary:{operationId:'one',sessionId,type:'IN',amount:7},status:'OPEN',version:1};
+      payloadSummary:{operationId:'one',sessionId,type:'IN',amount:7},status:'OPEN',version:1,
+      createdAt:new Date(),updatedAt:new Date()};
     db={
       recoveryReviewCase:{findFirst:jest.fn(async()=>row),findMany:jest.fn(async()=>[row]),
         updateMany:jest.fn(async({data}:any)=>{row={...row,...data,version:row.version+1};return {count:1};}),
         create:jest.fn(async({data}:any)=>({...data,id,version:1,status:'OPEN'}))},
-      recoveryReviewEvent:{create:jest.fn(async()=>({})),findMany:jest.fn(async()=>[])},
+      recoveryReviewEvent:{create:jest.fn(async()=>({})),findMany:jest.fn(async()=>[]),findFirst:jest.fn(async()=>null)},
       cashMovement:{findFirst:jest.fn(async()=>null)},cashSession:{findFirst:jest.fn(async()=>null)},
-      sale:{findFirst:jest.fn(async()=>null)},
+      sale:{findFirst:jest.fn(async()=>null)},$queryRaw:jest.fn(async()=>[]),
     };
     db.$transaction=jest.fn(async(work:any)=>work(db));
     service=new RecoveryReviewService(db);
@@ -113,5 +118,123 @@ describe('Recovery review: conserved evidence and strict financial confirmation'
   test('submission rejects replacing the original expected amount',async()=>{
     await expect(service.submit(user,{sourceActionId:'one',actionType:'cash.movement',operationId:'one',expectedAmount:9,payloadSummary:{operationId:'one',amount:7}}))
       .rejects.toBeInstanceOf(BadRequestException);
+  });
+  test('a cashier resubmission automatically confirms an exact existing sale, without replaying it',async()=>{
+    db.recoveryReviewCase.findFirst.mockImplementation(async()=>row);
+    row=null;
+    db.recoveryReviewCase.create.mockImplementation(async({data}:any)=>(row={...data,id,version:1,status:'OPEN',expectedAmount:new Prisma.Decimal(data.expectedAmount)}));
+    db.sale.findFirst.mockResolvedValue({id:'sale-existing',userId,totalSold:new Prisma.Decimal(2033),cashSessionId:sessionId});
+    const input={sourceActionId:'attempt-one',actionType:'sales.create' as const,operationId:'sale-request-one',
+      expectedAmount:2033,originalSessionId:sessionId,payloadSummary:{clientRequestId:'sale-request-one',expectedTotalSold:2033,originCashSessionId:sessionId}};
+    const cashier={...user,role:'CAJERO'};
+    expect(await service.submit(cashier,input)).toMatchObject({status:'RESOLVED_REGISTERED',registeredEntityId:'sale-existing',financiallyConfirmed:true});
+    expect(await service.submit(cashier,input)).toMatchObject({status:'RESOLVED_REGISTERED'});
+    expect(db.recoveryReviewCase.create).toHaveBeenCalledTimes(1);
+    expect(db.recoveryReviewEvent.create).toHaveBeenCalledTimes(2);
+    expect(db.recoveryReviewEvent.create).toHaveBeenLastCalledWith(expect.objectContaining({data:expect.objectContaining({kind:'AUTO_REGISTERED_VERIFIED',actorRole:'CAJERO'})}));
+    expect(db.sale.findFirst).toHaveBeenCalledWith(expect.objectContaining({where:{companyId,clientRequestId:'sale-request-one'}}));
+    expect(Object.keys(db.sale)).toEqual(['findFirst']);
+    await expect(service.list(cashier)).rejects.toBeInstanceOf(ForbiddenException);
+  });
+  test('ninety existing sales produce ninety individual audited confirmations',async()=>{
+    db.recoveryReviewCase.findFirst.mockImplementation(async()=>row);
+    db.recoveryReviewCase.create.mockImplementation(async({data}:any)=>(row={...data,id,version:1,status:'OPEN',expectedAmount:new Prisma.Decimal(data.expectedAmount)}));
+    for(let index=0;index<90;index++) {
+      row=null;
+      db.sale.findFirst.mockResolvedValue({id:`sale-${index}`,userId,totalSold:new Prisma.Decimal(2033),cashSessionId:sessionId});
+      expect(await service.submit({...user,role:'CAJERO'},{sourceActionId:`attempt-${index}`,actionType:'sales.create',operationId:`request-${index}`,
+        expectedAmount:2033,originalSessionId:sessionId,payloadSummary:{clientRequestId:`request-${index}`,expectedTotalSold:2033,originCashSessionId:sessionId}}))
+        .toMatchObject({status:'RESOLVED_REGISTERED',registeredEntityId:`sale-${index}`});
+    }
+    expect(db.recoveryReviewCase.updateMany).toHaveBeenCalledTimes(90);
+    expect(db.recoveryReviewEvent.create).toHaveBeenCalledTimes(180);
+  });
+  test('a registered record changed between read and transaction is preserved for review',async()=>{
+    db.cashMovement.findFirst.mockResolvedValueOnce({id:'one',userId,sessionId,type:'IN',amount:new Prisma.Decimal(7)})
+      .mockResolvedValueOnce(null);
+    await expect(service.verify(user,id)).rejects.toBeInstanceOf(ConflictException);
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('automatic sweep resolves an orphan server case without a source journal',async()=>{
+    row.actionType='sales.create';
+    db.sale.findFirst.mockResolvedValue({id:'registered-sale',userId,totalSold:new Prisma.Decimal(7),cashSessionId:sessionId});
+    expect(await service.reconcile({...user,role:'CAJERO'})).toMatchObject({items:[{status:'RESOLVED_REGISTERED',registeredEntityId:'registered-sale'}],nextCursor:null});
+    expect(db.recoveryReviewCase.findMany).toHaveBeenCalledWith({where:{companyId,sourceUserId:userId,status:{notIn:['RESOLVED_REGISTERED','RESOLVED_NOT_PERFORMED','RESOLVED_UNREGISTERED']}},orderBy:{id:'asc'},take:25});
+    expect(db.recoveryReviewEvent.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({kind:'AUTO_REGISTERED_VERIFIED'})}));
+  });
+  test('administrator sweep covers company cases with the original source actor',async()=>{
+    row.sourceUserId='another-cashier';row.actionType='sales.create';
+    db.sale.findFirst.mockResolvedValue({id:'registered-sale',userId:row.sourceUserId,totalSold:new Prisma.Decimal(7),cashSessionId:sessionId});
+    expect((await service.reconcile(user)).items[0]).toMatchObject({status:'RESOLVED_REGISTERED'});
+    expect(db.recoveryReviewCase.findMany.mock.calls[0][0].where).not.toHaveProperty('sourceUserId');
+  });
+  test('even a three-day-old absent sale is not evidence of no payment',async()=>{
+    row.actionType='sales.create';row.createdAt=new Date(Date.now()-3*86400000);
+    expect((await service.reconcile(user)).items[0]).toMatchObject({status:'OPEN',financiallyConfirmed:false});
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('orphan cash movement prevents a false not-performed decision',async()=>{
+    row.actionType='sales.create';db.cashMovement.findFirst.mockResolvedValue({id:'orphan-movement'});
+    expect(await service.verify(user,id)).toMatchObject({verification:'MISMATCH',status:'OPEN'});
+    await expect(service.decide(user,id,{decision:'NOT_PERFORMED',expectedVersion:1,note:'Review attempt'})).rejects.toBeInstanceOf(ConflictException);
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('foreign sweep cursor is rejected before reading cases',async()=>{
+    db.recoveryReviewCase.findFirst.mockResolvedValue(null);
+    await expect(service.reconcile({...user,role:'CAJERO'},id)).rejects.toBeInstanceOf(NotFoundException);
+    expect(db.recoveryReviewCase.findFirst).toHaveBeenCalledWith({where:{companyId,sourceUserId:userId,id}});
+    expect(db.recoveryReviewCase.findMany).not.toHaveBeenCalled();
+  });
+  test('automatic sweep is bounded and returns a stable cursor',async()=>{
+    db.recoveryReviewCase.findMany.mockResolvedValue(Array.from({length:25},()=>row));
+    expect(await service.reconcile(user)).toMatchObject({nextCursor:id,items:expect.any(Array)});
+    await expect(service.reconcile(user)).rejects.toMatchObject({status:429,response:expect.objectContaining({retryAfterSeconds:expect.any(Number)})});
+    expect(db.recoveryReviewCase.findMany).toHaveBeenCalledTimes(1);
+  });
+  test('changed registered evidence does not get confirmed by the sweep',async()=>{
+    db.cashMovement.findFirst.mockResolvedValueOnce({id:'movement',userId,sessionId,type:'IN',amount:new Prisma.Decimal(7)}).mockResolvedValueOnce(null);
+    await expect(service.reconcile(user)).rejects.toBeInstanceOf(ConflictException);
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('aged absent attempt closes only after a locked reread and yields typed proof',async()=>{
+    db.recoveryReviewEvent.findFirst.mockResolvedValue({kind:'AUTO_CLOSE_CAPABLE'});
+    process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED='true';
+    row.actionType='sales.create';row.createdAt=new Date(Date.now()-3*3600000-1000);
+    const result=await service.reconcile(user);
+    expect(result.items[0]).toMatchObject({status:'RESOLVED_UNREGISTERED',financiallyConfirmed:false,
+      retryFinancialOperation:false,needsIntervention:false,registrationClosure:{mechanism:'sale-request-closure-v1',
+        companyId,sourceUserId:userId,clientRequestId:'one',expectedTotalSold:7,lateSubmissionBlocked:true}});
+    expect(db.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(db.sale.findFirst).toHaveBeenCalledTimes(2);
+    expect(db.recoveryReviewEvent.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({kind:'AUTO_UNREGISTERED_CLOSED'})}));
+  });
+  test.each(['young','escalated','missing-amount','movement','legacy-whitespace'])('automatic closure retains %s evidence',async(kind)=>{
+    process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED='true';
+    row.actionType='sales.create';row.createdAt=new Date(Date.now()-4*3600000);
+    if(kind==='young')row.createdAt=new Date(Date.now()-2*3600000);
+    if(kind==='escalated')row.status='REVIEWING';
+    if(kind==='missing-amount')row.expectedAmount=null;
+    if(kind==='movement')db.cashMovement.findFirst.mockResolvedValue({id:'money-evidence'});
+    if(kind==='legacy-whitespace')row.operationId=' one ';
+    expect((await service.reconcile(user)).items[0].status).toBe(row.status);
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('sale committed before the locked reread prevents a negative closure',async()=>{
+    db.recoveryReviewEvent.findFirst.mockResolvedValue({kind:'AUTO_CLOSE_CAPABLE'});
+    process.env.RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED='true';
+    row.actionType='sales.create';row.createdAt=new Date(Date.now()-4*3600000);
+    db.sale.findFirst.mockResolvedValueOnce(null).mockResolvedValue({id:'committed',userId,totalSold:new Prisma.Decimal(7),cashSessionId:sessionId});
+    expect((await service.reconcile(user)).items[0].status).toBe('OPEN');
+    expect(db.recoveryReviewCase.updateMany).not.toHaveBeenCalled();
+  });
+  test('time-bounded sweep resumes from the last processed identity, not the last fetched',async()=>{
+    let now=Date.now();const clock=jest.spyOn(Date,'now').mockImplementation(()=>now);
+    const second={...row,id:'55555555-5555-4555-8555-555555555555'};
+    db.recoveryReviewCase.findMany.mockResolvedValue([row,second]);
+    const check=jest.spyOn(service as any,'confirmRegistered').mockImplementation(async()=>{now+=9000;return {...row,expectedAmount:7};});
+    try{
+      const result=await service.reconcile(user);expect(result.items).toHaveLength(1);expect(result.nextCursor).toBe(id);
+      expect(check).toHaveBeenCalledTimes(1);
+    }finally{clock.mockRestore();}
   });
 });

@@ -1,4 +1,5 @@
 import '../../core/models/product_model.dart';
+import '../../core/tax/product_tax_preview_calculator.dart';
 import '../../core/time/business_time.dart';
 
 class SalesSummaryModel {
@@ -539,6 +540,7 @@ class SaleModel {
 }
 
 class SaleDraftItem {
+  final bool manualUnitPriceOverride;
   final String? manualItemType;
   final ProductModel? product;
   final String? productId;
@@ -561,6 +563,7 @@ class SaleDraftItem {
   final bool? inventoryTrackedSnapshot;
 
   const SaleDraftItem({
+    this.manualUnitPriceOverride = false,
     this.manualItemType,
     this.product,
     this.productId,
@@ -583,8 +586,9 @@ class SaleDraftItem {
     this.inventoryTrackedSnapshot,
   });
 
-  double get subtotalSold => qty * priceSoldUnit;
-  double get subtotalCost => qty * costUnitSnapshot;
+  double get subtotalSold => ProductTaxPreviewCalculator.lineAmount(priceSoldUnit, qty);
+  double get subtotalCost => ProductTaxPreviewCalculator.lineAmount(
+    ProductTaxPreviewCalculator.roundUnitPrice(costUnitSnapshot), qty);
   double get profit => subtotalSold - subtotalCost;
   String get effectiveTaxTreatment =>
       product?.taxTreatment ?? taxTreatment ?? 'INHERIT';
@@ -603,6 +607,7 @@ class SaleDraftItem {
       );
 
   SaleDraftItem copyWith({
+    bool? manualUnitPriceOverride,
     String? manualItemType,
     ProductModel? product,
     String? productId,
@@ -626,6 +631,8 @@ class SaleDraftItem {
     bool? inventoryTrackedSnapshot,
   }) {
     return SaleDraftItem(
+      manualUnitPriceOverride:
+          manualUnitPriceOverride ?? this.manualUnitPriceOverride,
       manualItemType: manualItemType ?? this.manualItemType,
       product: product ?? this.product,
       productId: productId ?? this.productId,
@@ -666,6 +673,7 @@ class SaleDraftItem {
 
   Map<String, dynamic> toPayload() {
     return {
+      if (manualUnitPriceOverride) 'manualUnitPriceOverride': true,
       if (productId == null && manualItemType != null)
         'manualItemType': manualItemType,
       if (productId != null) 'productId': productId,
@@ -691,6 +699,7 @@ class SaleDraftItem {
     final productSource = json['productSource']?.toString();
     final sourceProductId = json['sourceProductId']?.toString();
     return SaleDraftItem(
+      manualUnitPriceOverride: json['manualUnitPriceOverride'] == true,
       productId: productId?.trim().isEmpty == true ? null : productId,
       productSource: productSource?.trim().isEmpty == true
           ? null

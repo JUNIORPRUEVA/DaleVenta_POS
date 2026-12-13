@@ -97,30 +97,40 @@ final dioProvider = Provider<Dio>((ref) {
     InterceptorsWrapper(
       onRequest: (options, handler) {
         final controller = ref.read(adminAuthorizationProvider.notifier);
-        final token = controller.tokenForRequest(options.uri.toString());
-        if (token != null && token.isNotEmpty) {
-          options.headers['x-admin-authorization'] = token;
-          options.extra['__admin_authorization_single_use'] = ref
-              .read(adminAuthorizationProvider)
-              .singleUse;
+        final tokens = controller.tokensForRequest(
+          options.uri.toString(),
+          method: options.method,
+        ).take(8).toList(growable: false);
+        options.headers.remove('x-admin-authorization');
+        options.headers.remove('x-admin-authorizations');
+        options.extra.remove('__admin_authorization_sent_grants');
+        if (tokens.isNotEmpty) {
+          options.headers['x-admin-authorization'] = tokens.first;
+          if (tokens.length > 1) {
+            options.headers['x-admin-authorizations'] = jsonEncode(tokens);
+          }
+          final consumable = controller.consumableTokensForRequest(
+            options.uri.toString(), method: options.method,
+          ).where(tokens.contains).toList(growable: false);
+          options.extra['__admin_authorization_sent_grants'] = controller.actionGrantsForTokens(consumable);
         }
         handler.next(options);
       },
       onResponse: (response, handler) {
-        if (response.requestOptions.extra['__admin_authorization_single_use'] ==
-            true) {
+        final sent = response.requestOptions.extra['__admin_authorization_sent_grants'];
+        if (sent is List<AdminAuthorizationState>) {
           ref
               .read(adminAuthorizationProvider.notifier)
-              .consumeActionAuthorization();
+              .consumeSentActionGrants(sent);
         }
         handler.next(response);
       },
       onError: (error, handler) {
-        if (error.requestOptions.extra['__admin_authorization_single_use'] ==
-            true) {
+        final sent = error.requestOptions.extra['__admin_authorization_sent_grants'];
+        if (sent is List<AdminAuthorizationState>) {
           ref
               .read(adminAuthorizationProvider.notifier)
-              .consumeActionAuthorization();
+              .consumeSentActionGrants(sent);
         }
         handler.next(error);
       },

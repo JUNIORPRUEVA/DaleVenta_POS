@@ -187,12 +187,14 @@ class SaleAttemptReconciliationSummary {
     this.rejected = 0,
     this.inconclusive = 0,
     this.unreachable = 0,
+    this.retryAfter,
   });
 
   final int confirmed;
   final int rejected;
   final int inconclusive;
   final int unreachable;
+  final Duration? retryAfter;
 
   int get resolved => confirmed + rejected;
   bool get hasChanges => resolved > 0;
@@ -247,10 +249,14 @@ class SaleAttemptReconciler {
   /// Two fresh, read-only checks for a genuine inconclusive server answer.
   /// Authentication, validation, rate limits and transport failures never
   /// trigger a second request. Existing Retry-After remains authoritative.
-  Future<SaleAttemptReconciliationResult?> verifyThoroughly(PendingSyncAction action) async {
-    final candidate = action.payload['reconciliationRetryAfterIsServer'] == false &&
-        action.payload['reconciliationBlocked'] != true
-        ? action.copyWith(clearNextAttemptAt: true) : action;
+  Future<SaleAttemptReconciliationResult?> verifyThoroughly(
+    PendingSyncAction action,
+  ) async {
+    final candidate =
+        action.payload['reconciliationRetryAfterIsServer'] == false &&
+            action.payload['reconciliationBlocked'] != true
+        ? action.copyWith(clearNextAttemptAt: true)
+        : action;
     final first = await verify(candidate);
     if (first == null ||
         first.status != SaleAttemptReconciliationStatus.notFound ||
@@ -465,6 +471,7 @@ class SaleAttemptReconciler {
     var inconclusive = 0;
     var unreachable = 0;
     var processed = 0;
+    Duration? retryAfter;
 
     for (final action in actions) {
       if (action.type != attemptType) continue;
@@ -477,7 +484,19 @@ class SaleAttemptReconciler {
       final result = await verify(action);
       if (result == null) {
         unreachable++;
-        continue;
+        break;
+      }
+      if (result.retryAfter != null || result.guidance == 'LOOKUP_HTTP_429') {
+        retryAfter = result.retryAfter ?? const Duration(minutes: 1);
+        inconclusive++;
+        break;
+      }
+      if (const [
+        'LOOKUP_HTTP_401',
+        'LOOKUP_HTTP_403',
+      ].contains(result.guidance)) {
+        unreachable++;
+        break;
       }
       switch (result.status) {
         case SaleAttemptReconciliationStatus.confirmed:
@@ -496,6 +515,7 @@ class SaleAttemptReconciler {
       rejected: rejected,
       inconclusive: inconclusive,
       unreachable: unreachable,
+      retryAfter: retryAfter,
     );
   }
 

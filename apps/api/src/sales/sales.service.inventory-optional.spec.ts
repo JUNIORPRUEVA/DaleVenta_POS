@@ -140,6 +140,8 @@ function buildCreateHarness(options: {
     },
     $transaction: jest.fn((callback) =>
       callback({
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        recoveryReviewCase: { findFirst: jest.fn().mockResolvedValue(null) },
         company: { findUnique: jest.fn().mockResolvedValue({ planCode: null }) },
         licenseCompanyOverride: { findUnique: jest.fn().mockResolvedValue(null) },
           ecfElectronicDocument: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -592,8 +594,9 @@ describe("SalesService optional inventory tracking", () => {
       customerAddressSnapshot: null,
       customerPhoneSnapshot: null,
       paymentMethod: "cash",
-      totalSold: new Prisma.Decimal("80"),
-      paymentCashAmount: new Prisma.Decimal("80"),
+      // Historical net line subtotals; the paid header includes both taxes.
+      totalSold: new Prisma.Decimal("94.4"),
+      paymentCashAmount: new Prisma.Decimal("94.4"),
       paymentTransferAmount: new Prisma.Decimal("0"),
       creditAmount: new Prisma.Decimal("0"),
       creditPaidAmount: new Prisma.Decimal("0"),

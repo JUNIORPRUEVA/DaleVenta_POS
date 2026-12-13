@@ -72,6 +72,8 @@ class _FakeOperationsRealtimeService implements OperationsRealtimeService {
 /// Repositorio fake que registra cuántas veces se consultó el estado al
 /// "backend" (fuente de verdad) y permite simular abierto/cerrado/fallo.
 class _TrackingCashRepository implements CashRepository {
+  @override
+  Future<ActiveCashSession?> reconcilePendingOpenings() async => null;
   int stateCalls = 0;
   CashGateState Function()? stateFactory;
 

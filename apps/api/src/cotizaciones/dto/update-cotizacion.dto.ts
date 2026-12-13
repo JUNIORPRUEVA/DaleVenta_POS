@@ -5,6 +5,14 @@ import { CreateCotizacionItemDto } from './create-cotizacion.dto';
 export class UpdateCotizacionDto {
 	@IsOptional()
 	@IsUUID()
+	priceListId?: string;
+
+	@IsOptional()
+	@IsBoolean()
+	priceListManualOverride?: boolean;
+
+	@IsOptional()
+	@IsUUID()
 	customerId?: string;
 
 	@IsOptional()

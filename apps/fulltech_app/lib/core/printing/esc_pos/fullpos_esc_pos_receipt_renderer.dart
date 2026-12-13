@@ -449,11 +449,6 @@ class FullPosEscPosReceiptRenderer implements ThermalReceiptRenderer {
     }
 
     addB(_rule(thermalProfile.usableChars), styles: normalB);
-    if (receipt.unitLegend case final legend?) {
-      for (final line in ReceiptTextUtils.wrap(legend, thermalProfile.usableChars)) {
-        addB(line);
-      }
-    }
     for (final totalLine in _summaryLines(receipt)) {
       addB(totalLine, styles: normalB);
     }

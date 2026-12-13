@@ -190,7 +190,7 @@ describe("mapeador DOSA — E31, E32 y E34", () => {
     );
   });
 
-  it("el importe de la línea es cantidad x precio menos descuento", () => {
+  it("declara el bruto de la línea y el descuento en el bloque documentado", () => {
     const doc = withLine({ quantity: "3", unitPrice: "33.33", discountAmount: "9.99" });
     const result = mapEcfToDosaDraft(doc, metadata);
     expect(result.ok).toBe(true);
@@ -201,7 +201,11 @@ describe("mapeador DOSA — E31, E32 y E34", () => {
     expect(Number(item.cantidadItem)).toBe(3);
     expect(item.precioUnitarioItem).toBe("33.33");
     // 3 x 33.33 = 99.99 ; 99.99 - 9.99 = 90.00
-    expect(item.montoItem).toBe("90.00");
+    expect(item.montoItem).toBe("99.99");
+    expect(result.draft.body.descuentosORecargos?.descuentoORecargo).toEqual([
+      { numeroLinea: 1, tipoAjuste: "D", descripcionDescuentooRecargo: "Descuento de partidas",
+        tipoValor: "$", montoDescuentooRecargo: "9.99", indicadorFacturacionDescuentooRecargo: 1 },
+    ]);
   });
 
   it("deriva indicadorFacturacion del tratamiento tributario de la línea", () => {

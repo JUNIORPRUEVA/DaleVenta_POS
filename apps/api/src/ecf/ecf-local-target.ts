@@ -30,6 +30,8 @@ export const ECF_LOCAL_TARGETS: readonly EcfLocalTarget[] = [
   { name: "fullpos_ecf_ephemeral_test", port: "55500", kind: "EPHEMERAL_TEST" },
   // Isolated consolidation lab; exact loopback database/port only.
   { name: "fullpos_ecf_ephemeral_test", port: "56711", kind: "EPHEMERAL_TEST" },
+  // Owned disposable discount/quantity regression lab; never a shared database.
+  { name: "fullpos_ecf_discounts_ephemeral_test", port: "56712", kind: "EPHEMERAL_TEST" },
 ];
 
 export function matchEcfLocalTarget(value = process.env.DATABASE_URL ?? ""): EcfLocalTarget | null {

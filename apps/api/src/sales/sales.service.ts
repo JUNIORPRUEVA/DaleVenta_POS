@@ -21,10 +21,13 @@ import * as fs from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { PrismaService } from "../prisma/prisma.service";
+import { assertSaleRegistrationOpen, lockSaleRegistration } from "../recovery/sale-request-registration";
 import { CatalogRealtimeRelayService } from "../products/catalog-realtime-relay.service";
 import { TaxService } from "../tax/tax.service";
 import { ecfRefundRequestId } from "../ecf/documents/ecf-refund-identity";
 import { EcfPreparationService } from "../ecf/documents/ecf-preparation.service";
+import { EcfDocumentValidationError } from "../ecf/fiscal-core/ecf-validator";
+import { allocateRefundMoney, RefundMoneyAllocationError, type RefundMoneyPrevious } from "../common/utils/refund-money-allocation";
 import { EcfDocumentQueryService } from "../ecf/documents/ecf-document-query.service";
 import { EcfSequenceService } from "../ecf/documents/ecf-sequence.service";
 import {
@@ -50,6 +53,7 @@ import { OpenSalesTicketsService } from "./open-sales-tickets.service";
 import { deriveCashTenderChange } from "./cash-change.util";
 import { resolveQuotationLineClassifications } from "./manual-item-classification.util";
 import { MONEY_EPSILON } from "../common/utils/sale-credit-payment.util";
+import { deriveSalePaymentBreakdown, sumCreditPaymentAmounts } from "../common/utils/sale-credit-payment.util";
 import { parseServerInstant } from "../common/utils/business-time.util";
 import {
   classifyFinancialContract,
@@ -88,6 +92,7 @@ type NormalizedSaleItem = {
   unitSymbolSnapshot: string;
   unitPrecisionSnapshot: number;
   priceSoldUnit: Prisma.Decimal;
+  manualUnitPriceOverride?: boolean;
   originalUnitPriceSnapshot?: Prisma.Decimal;
   appliedPriceListId?: string | null;
   appliedPriceListNameSnapshot?: string | null;
@@ -112,6 +117,18 @@ type NormalizedSaleItem = {
   inventoryTrackedSnapshot?: boolean;
   /** Clasificación fiscal congelada en la venta (fuente: producto en BD). */
   itemTypeSnapshot?: ProductItemType | null;
+};
+
+type InitialSaleRequestSnapshot = {
+  version: 1;
+  sourceQuotationId: string | null;
+  totalSold: string;
+  generalDiscountBase: string;
+  generalDiscountAmount: string;
+  submittedGeneralDiscountAmount: string | null;
+  originalPriceSignatures: string[];
+  payment: Record<"paymentCashAmount" | "paymentTransferAmount" | "creditAmount", string> &
+    Record<"cashReceived" | "changeAmount", string | null>;
 };
 
 type ResolvedSaleWarehouse = {
@@ -261,7 +278,8 @@ export class SalesService {
     itemTypeSnapshot?: string | null;
     qty: unknown;
     priceSoldUnit: unknown;
-  }, includeManualClassification = false) {
+    originalUnitPriceSnapshot?: unknown;
+  }, includeManualClassification = false, includeOriginalPrice = false) {
     const productId = item.productId?.trim() || null;
     const sourceProductId = item.sourceProductId?.trim() || null;
     const productName =
@@ -278,9 +296,38 @@ export class SalesService {
       productKey,
       qty: this.decimalSignature(item.qty, 6),
       priceSoldUnit: this.decimalSignature(item.priceSoldUnit, 2),
+      ...(includeOriginalPrice ? { originalUnitPrice: this.decimalSignature(Prisma.Decimal.max(
+        new Prisma.Decimal((item.originalUnitPriceSnapshot ?? item.priceSoldUnit) as Prisma.Decimal.Value),
+        new Prisma.Decimal(item.priceSoldUnit as Prisma.Decimal.Value)), 2) } : {}),
       ...(includeManualClassification ? { manualItemType: productId || sourceProductId
         ? null : item.manualItemType ?? item.itemTypeSnapshot ?? null } : {}),
     });
+  }
+
+  private readInitialRequestSnapshot(raw: unknown, saleId: string): InitialSaleRequestSnapshot | undefined {
+    if (raw == null) return undefined;
+    try {
+      if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid snapshot");
+      const value = raw as Partial<InitialSaleRequestSnapshot>;
+      if (value.version !== 1 || !value.payment ||
+          !(value.sourceQuotationId === null || typeof value.sourceQuotationId === "string") ||
+          !(value.submittedGeneralDiscountAmount === null || typeof value.submittedGeneralDiscountAmount === "string") ||
+          !Array.isArray(value.originalPriceSignatures) || !value.originalPriceSignatures.every(item => typeof item === "string")) {
+        throw new Error("Unsupported snapshot");
+      }
+      for (const key of ["totalSold", "generalDiscountBase", "generalDiscountAmount"] as const) {
+        if (typeof value[key] !== "string" || !new Prisma.Decimal(value[key]!).isFinite()) throw new Error("Invalid amount");
+      }
+      for (const key of ["paymentCashAmount", "paymentTransferAmount", "creditAmount", "cashReceived", "changeAmount"] as const) {
+        const amount = value.payment[key];
+        if (amount === null && (key === "cashReceived" || key === "changeAmount")) continue;
+        if (typeof amount !== "string" || !new Prisma.Decimal(amount).isFinite()) throw new Error("Invalid payment");
+      }
+      return value as InitialSaleRequestSnapshot;
+    } catch {
+      throw new ConflictException({ code: "SALE_REPLAY_EVIDENCE_UNAVAILABLE", saleId,
+        message: "La venta existe, pero no se pudo verificar su solicitud inicial. Consulta esa venta antes de repetir el cobro." });
+    }
   }
 
   private assertIdempotentSaleReplayMatches(
@@ -290,6 +337,15 @@ export class SalesService {
       cashSessionId?: string | null;
       paymentMethod?: string | null;
       totalSold?: unknown;
+      discountAmount?: unknown;
+      sourceQuotationId?: string | null;
+      initialRequestSnapshot?: unknown;
+      creditPayments?: Array<{ cashAmount: Prisma.Decimal; transferAmount: Prisma.Decimal; amount: Prisma.Decimal }>;
+      paymentCashAmount?: unknown;
+      paymentTransferAmount?: unknown;
+      cashReceived?: unknown;
+      changeAmount?: unknown;
+      creditAmount?: unknown;
       fiscalVoucherType?: string | null;
       fiscalCustomerTaxId?: string | null;
       fiscalCustomerName?: string | null;
@@ -302,11 +358,74 @@ export class SalesService {
         itemTypeSnapshot?: string | null;
         qty: unknown;
         priceSoldUnit: unknown;
+        originalUnitPriceSnapshot?: unknown;
       }>;
     },
     dto: CreateSaleDto,
   ) {
     const mismatches: string[] = [];
+    const initial = this.readInitialRequestSnapshot(existing.initialRequestSnapshot, existing.id);
+    const originalSource = initial ? initial.sourceQuotationId : existing.sourceQuotationId;
+    if ((initial || originalSource != null) &&
+        (originalSource ?? null) !== (dto.sourceQuotationId?.trim() || null)) {
+      mismatches.push("sourceQuotationId");
+    }
+    if (existing.totalSold !== undefined) {
+      try {
+        const total = new Prisma.Decimal((initial?.totalSold ?? existing.totalSold) as Prisma.Decimal.Value);
+        const requestedPayment = this.normalizeSalePayment(dto, total);
+        const ledger = sumCreditPaymentAmounts(existing.creditPayments ?? []);
+        const breakdown = deriveSalePaymentBreakdown({
+          cumulativeCash: existing.paymentCashAmount as Prisma.Decimal | undefined,
+          cumulativeTransfer: existing.paymentTransferAmount as Prisma.Decimal | undefined,
+          creditPaymentsCash: ledger.cash, creditPaymentsTransfer: ledger.transfer,
+        });
+        for (const field of ["paymentCashAmount", "paymentTransferAmount", "cashReceived", "changeAmount", "creditAmount"] as const) {
+          const corePayment = field === "paymentCashAmount" || field === "paymentTransferAmount" || field === "creditAmount";
+          if (dto[field] === undefined && !(initial && corePayment)) continue;
+          let expected: unknown = initial ? initial.payment[field] : existing[field];
+          if (!initial && existing.paymentMethod === "credit" && corePayment && existing.creditPayments !== undefined) {
+            if (breakdown.invariantViolation) throw new Error("Invalid credit payment ledger");
+            expected = field === "paymentCashAmount" ? breakdown.initialCash : field === "paymentTransferAmount"
+              ? breakdown.initialTransfer : total.minus(breakdown.initialCash).minus(breakdown.initialTransfer);
+          }
+          if (expected == null && !initial) continue;
+          const actual = requestedPayment[field];
+          if (expected == null || actual == null) {
+            if (expected != null || actual != null) mismatches.push(field);
+          } else if (this.decimalSignature(expected, 2) !== this.decimalSignature(actual, 2)) {
+            mismatches.push(field);
+          }
+        }
+      } catch {
+        mismatches.push("payment");
+      }
+    }
+    if (existing.discountAmount !== undefined && existing.discountAmount !== null) {
+      const commercialDiscount = (existing.items ?? []).reduce((sum, item) => {
+        const qty = new Prisma.Decimal(item.qty as Prisma.Decimal.Value);
+        const finalPrice = new Prisma.Decimal(item.priceSoldUnit as Prisma.Decimal.Value);
+        const original = new Prisma.Decimal((item.originalUnitPriceSnapshot ?? finalPrice) as Prisma.Decimal.Value);
+        return sum.plus(Prisma.Decimal.max(0,
+          qty.mul(original).toDecimalPlaces(2).minus(qty.mul(finalPrice).toDecimalPlaces(2))));
+      }, new Prisma.Decimal(0));
+      const generalDiscount = initial ? new Prisma.Decimal(initial.generalDiscountAmount) : Prisma.Decimal.max(0,
+        new Prisma.Decimal(existing.discountAmount as Prisma.Decimal.Value).minus(commercialDiscount));
+      const base = initial ? new Prisma.Decimal(initial.generalDiscountBase) : (existing.items ?? []).reduce(
+        (sum, item) => sum.plus(new Prisma.Decimal(item.qty as Prisma.Decimal.Value)
+          .mul(item.priceSoldUnit as Prisma.Decimal.Value).toDecimalPlaces(2)), new Prisma.Decimal(0));
+      const requested = new Prisma.Decimal(dto.globalDiscountAmount ?? 0).toDecimalPlaces(2);
+      const effective = Prisma.Decimal.min(base, Prisma.Decimal.max(0, requested));
+      const identicalSubmitted = initial?.submittedGeneralDiscountAmount != null &&
+        dto.globalDiscountAmount !== undefined && requested.eq(initial.submittedGeneralDiscountAmount);
+      // A legacy conversion can lose its source FK when the quote is deleted.
+      // Its original request omitted this value because the quote supplied it.
+      const requestedQuotation = dto.sourceQuotationId?.trim();
+      if ((dto.globalDiscountAmount !== undefined || !(originalSource || requestedQuotation)) && !identicalSubmitted &&
+          !generalDiscount.eq(effective)) {
+        mismatches.push("globalDiscountAmount");
+      }
+    }
     if (dto.posTicketId?.trim() && existing.posTicketId &&
         dto.posTicketId.trim() !== existing.posTicketId) {
       mismatches.push("posTicketId");
@@ -358,6 +477,12 @@ export class SalesService {
     }
 
     const existingItems = existing.items ?? [];
+    if (dto.items.some(item => item.originalUnitPriceSnapshot !== undefined)) {
+      const references = initial?.originalPriceSignatures ?? existingItems.map(item =>
+        this.saleItemReplaySignature(item, false, true));
+      const requested = dto.items.map(item => this.saleItemReplaySignature(item, false, true)).sort();
+      if (JSON.stringify([...references].sort()) !== JSON.stringify(requested)) mismatches.push("originalUnitPriceSnapshot");
+    }
     if (existingItems.length !== dto.items.length) {
       mismatches.push("items.length");
     } else {
@@ -782,9 +907,10 @@ export class SalesService {
   ) {
     const zero = () => new Prisma.Decimal(0);
     const financialReturned = new Map<string, Prisma.Decimal>();
+    const financialAmounts = new Map<string, RefundMoneyPrevious>();
     const inventoryReturned = new Map<string, Prisma.Decimal>();
     if (originalSaleItemIds.length === 0) {
-      return { financialReturned, inventoryReturned };
+      return { financialReturned, inventoryReturned, financialAmounts };
     }
 
     const financialRows = await tx.saleItem.groupBy({
@@ -798,7 +924,7 @@ export class SalesService {
           isDeleted: false,
         },
       },
-      _sum: { qty: true },
+      _sum: { qty: true, subtotalSold: true, taxAmount: true, subtotalCost: true, grossAmount: true, lineDiscountAmount: true },
     });
     for (const row of financialRows) {
       if (!row.refundedSaleItemId) continue;
@@ -806,6 +932,14 @@ export class SalesService {
         row.refundedSaleItemId,
         new Prisma.Decimal(row._sum.qty ?? 0),
       );
+      financialAmounts.set(row.refundedSaleItemId, {
+        qty: new Prisma.Decimal(row._sum.qty ?? 0),
+        subtotalSold: new Prisma.Decimal(row._sum.subtotalSold ?? 0).abs(),
+        taxAmount: new Prisma.Decimal(row._sum.taxAmount ?? 0).abs(),
+        subtotalCost: new Prisma.Decimal(row._sum.subtotalCost ?? 0).abs(),
+        grossAmount: new Prisma.Decimal(row._sum.grossAmount ?? 0).abs(),
+        lineDiscountAmount: new Prisma.Decimal(row._sum.lineDiscountAmount ?? 0).abs(),
+      });
     }
 
     const refundItems = await tx.saleItem.findMany({
@@ -870,7 +1004,7 @@ export class SalesService {
       );
     }
 
-    return { financialReturned, inventoryReturned };
+    return { financialReturned, inventoryReturned, financialAmounts };
   }
 
   private async lockReturnableSale(
@@ -1585,6 +1719,18 @@ export class SalesService {
     }
     const perf = this.salePerfTracer(dto.items.length);
 
+    // Confirmed identities are independent from mutable/deleted source records.
+    const clientRequestId = dto.clientRequestId?.trim() || null;
+    if (clientRequestId) {
+      const existing = await this.prisma.sale.findFirst({
+        where: { companyId, clientRequestId }, include: this.saleInclude(),
+      });
+      if (existing) {
+        this.assertIdempotentSaleReplayMatches(existing, dto);
+        return existing;
+      }
+    }
+
     const sourceQuotationId = dto.sourceQuotationId?.trim() || null;
     const sourceQuotation = sourceQuotationId
       ? await this.prisma.cotizacion.findFirst({
@@ -1607,27 +1753,18 @@ export class SalesService {
         include: this.saleInclude(),
       });
       if (existingFromQuotation) {
-        this.assertIdempotentSaleReplayMatches(existingFromQuotation, dto);
-        return existingFromQuotation;
+        if (dto.clientRequestId?.trim() && existingFromQuotation.clientRequestId === dto.clientRequestId.trim()) {
+          this.assertIdempotentSaleReplayMatches(existingFromQuotation, dto);
+          return existingFromQuotation;
+        }
+        throw this.quotationAlreadyInvoiced(existingFromQuotation.id);
       }
     }
 
     perf?.mark("document_lookups");
     const customerId =
       dto.customerId?.trim() || sourceQuotation?.customerId || null;
-    const clientRequestId = dto.clientRequestId?.trim() || null;
     const saleOccurredAt = this.resolveSaleOccurredAt(dto.saleOccurredAt);
-
-    if (clientRequestId) {
-      const existing = await this.prisma.sale.findFirst({
-        where: { companyId, clientRequestId },
-        include: this.saleInclude(),
-      });
-      if (existing) {
-        this.assertIdempotentSaleReplayMatches(existing, dto);
-        return existing;
-      }
-    }
 
     const posTicketId = posTicketCheckoutIdentity(dto, requestMetadata);
     if (posTicketId && await this.prisma.sale.findFirst({
@@ -1920,6 +2057,22 @@ export class SalesService {
         });
 
     perf?.mark("fiscal");
+    if (sourceQuotation) {
+      const sum = (field: "lineTotal" | "taxableBase" | "taxAmount" | "exemptAmount" | "subtotalCost") =>
+        sourceQuotation.items.reduce((value, item) => value.plus(item[field] ?? 0), new Prisma.Decimal(0));
+      const same = (a: Prisma.Decimal, b: Prisma.Decimal) => a.minus(b).abs().lte("0.009");
+      const coherent = same(sum("lineTotal"), sourceQuotation.total) &&
+        same(sum("taxableBase"), sourceQuotation.taxableBase) &&
+        same(sum("taxAmount"), sourceQuotation.taxAmount) &&
+        same(sum("exemptAmount"), sourceQuotation.exemptAmount) &&
+        sourceQuotation.items.every(item => same(new Prisma.Decimal(item.lineTotal),
+          item.taxableBase.plus(item.taxAmount).plus(item.exemptAmount))) &&
+        (sourceQuotation.totalCost == null || same(sum("subtotalCost"), sourceQuotation.totalCost));
+      if (!coherent) throw new ConflictException({
+        code: "SOURCE_QUOTATION_TOTALS_MISMATCH",
+        message: "Los importes guardados de la cotización no coinciden con sus partidas. Ábrela, revisa y guarda sus importes antes de cobrar; no se registró la venta.",
+      });
+    }
     // Descuento COMERCIAL real por línea (ventas directas). Se separa del
     // prorrateo fiscal del descuento general (que calculate() guardaba en
     // lineDiscountAmount): el PDF solo muestra el descuento comercial.
@@ -1928,10 +2081,10 @@ export class SalesService {
       : normalizedItems.map((item) => {
           const originalPrice =
             item.originalUnitPriceSnapshot ?? item.priceSoldUnit;
-          const realGross = item.qty.mul(originalPrice);
+          const realGross = item.qty.mul(originalPrice).toDecimalPlaces(2);
           const realLineDiscount = Prisma.Decimal.max(
             new Prisma.Decimal(0),
-            realGross.minus(item.qty.mul(item.priceSoldUnit)),
+            realGross.minus(item.qty.mul(item.priceSoldUnit).toDecimalPlaces(2)),
           );
           return { realGross, realLineDiscount };
         });
@@ -1942,16 +2095,11 @@ export class SalesService {
 
     let totalSold = sourceQuotation
       ? new Prisma.Decimal(sourceQuotation.total)
-      : fiscalSettings.taxEnabled
-        ? taxCalculation.total
-        : new Prisma.Decimal(taxCalculation.discountAmount);
+      : taxCalculation.total;
     let totalCost = new Prisma.Decimal(0);
     let totalProfit = new Prisma.Decimal(0);
 
     for (const item of normalizedItems) {
-      if (!sourceQuotation && !fiscalSettings.taxEnabled) {
-        totalSold = totalSold.plus(item.subtotalSold);
-      }
       totalCost = totalCost.plus(item.subtotalCost);
     }
     totalProfit = totalSold.minus(totalCost);
@@ -1962,42 +2110,14 @@ export class SalesService {
         : new Prisma.Decimal(dto.expectedTotalSold).toDecimalPlaces(2);
 
     if (
-      expectedTotalSold &&
-      expectedTotalSold.greaterThanOrEqualTo(0) &&
-      totalSold.greaterThan(0) &&
+      expectedTotalSold !== null &&
       !sourceQuotation &&
-      !fiscalSettings.taxEnabled &&
       totalSold.minus(expectedTotalSold).abs().greaterThan(0.009)
     ) {
-      let remainingSold = expectedTotalSold;
-      normalizedItems = normalizedItems.map((item, index) => {
-        const isLast = index === normalizedItems.length - 1;
-        const nextSubtotalSold = isLast
-          ? remainingSold
-          : item.subtotalSold
-              .div(totalSold)
-              .mul(expectedTotalSold)
-              .toDecimalPlaces(2);
-        remainingSold = remainingSold.minus(nextSubtotalSold);
-        const nextPriceSoldUnit = nextSubtotalSold
-          .div(item.qty)
-          .toDecimalPlaces(6);
-        return {
-          ...item,
-          priceSoldUnit: nextPriceSoldUnit,
-          subtotalSold: nextSubtotalSold,
-          profit: nextSubtotalSold.minus(item.subtotalCost),
-        };
+      throw new BadRequestException({
+        code: "SALE_TOTAL_MISMATCH",
+        message: "El total esperado no coincide con los productos, descuentos e impuestos. Revisa el ticket antes de cobrar.",
       });
-
-      totalSold = new Prisma.Decimal(0);
-      totalCost = new Prisma.Decimal(0);
-      totalProfit = new Prisma.Decimal(0);
-      for (const item of normalizedItems) {
-        totalSold = totalSold.plus(item.subtotalSold);
-        totalCost = totalCost.plus(item.subtotalCost);
-        totalProfit = totalProfit.plus(item.profit);
-      }
     }
     if (
       sourceQuotation &&
@@ -2049,6 +2169,13 @@ export class SalesService {
     // un cliente antiguo todavía pide B01/B02 se rechaza con un motivo claro en
     // lugar de crear la venta sin el comprobante que esperaba.
     const electronicType = (dto.fiscalVoucherType ?? "").trim().toUpperCase();
+    if ((electronicType === "E31" || electronicType === "E32") &&
+        normalizedItems.some((item) => !item.qty.eq(item.qty.toDecimalPlaces(2)))) {
+      throw new BadRequestException({
+        code: "ECF_QUANTITY_PRECISION_UNSUPPORTED",
+        message: "El comprobante electrónico admite cantidades con hasta dos decimales. Revisa las cantidades antes de cobrar; no se redondearán automáticamente.",
+      });
+    }
     if (electronicType && !["E31", "E32", "NORMAL"].includes(electronicType)) {
       throw new BadRequestException(
         "ECF_LEGACY_NCF_RETIRED: el comprobante NCF tradicional ya no se emite. " +
@@ -2111,9 +2238,45 @@ export class SalesService {
       creditBalance,
     } = payment;
 
+    const initialRequestSnapshot: InitialSaleRequestSnapshot = {
+      version: 1, sourceQuotationId, totalSold: totalSold.toFixed(2),
+      generalDiscountBase: normalizedItems.reduce((sum, item) =>
+        sum.plus(item.qty.mul(item.priceSoldUnit).toDecimalPlaces(2)), new Prisma.Decimal(0)).toFixed(2),
+      generalDiscountAmount: new Prisma.Decimal(sourceQuotation?.globalDiscountAmount ?? taxCalculation.discountAmount).toFixed(2),
+      submittedGeneralDiscountAmount: dto.globalDiscountAmount === undefined ? null : new Prisma.Decimal(dto.globalDiscountAmount).toFixed(2),
+      originalPriceSignatures: dto.items.map(item => this.saleItemReplaySignature(item, false, true)),
+      payment: {
+        paymentCashAmount: paymentCashAmount.toFixed(2), paymentTransferAmount: paymentTransferAmount.toFixed(2),
+        creditAmount: creditAmount.toFixed(2), cashReceived: cashReceived?.toFixed(2) ?? null,
+        changeAmount: changeAmount?.toFixed(2) ?? null,
+      },
+    };
+
     perf?.mark("pre_transaction");
     try {
       const sale = await this.prisma.$transaction(async (tx) => {
+        if (clientRequestId) {
+          await lockSaleRegistration(tx, companyId, clientRequestId);
+          await assertSaleRegistrationOpen(tx, companyId, user.id, clientRequestId);
+        }
+        if (sourceQuotationId) {
+          await tx.$queryRaw`SELECT id FROM "Cotizacion" WHERE company_id = ${companyId}::uuid AND id = ${sourceQuotationId}::uuid FOR UPDATE`;
+          const previous = await tx.sale.findFirst({
+            where: { companyId, sourceQuotationId, kind: "invoice", isDeleted: false },
+            include: this.saleInclude(),
+          });
+          if (previous) {
+            if (clientRequestId && previous.clientRequestId === clientRequestId) {
+              this.assertIdempotentSaleReplayMatches(previous, dto);
+              return previous;
+            }
+            throw this.quotationAlreadyInvoiced(previous.id);
+          }
+          const current = await tx.cotizacion.findFirst({ where: { id: sourceQuotationId, companyId }, select: { updatedAt: true } });
+          if (!current || (sourceQuotation?.updatedAt && current.updatedAt.getTime() !== sourceQuotation.updatedAt.getTime())) {
+            throw new ConflictException({ code: "SOURCE_QUOTATION_CHANGED", message: "La cotización cambió. Vuelve a abrirla y revisa los importes antes de cobrar." });
+          }
+        }
         if (fiscalSettings.taxEnabled) {
           await new LicenseEntitlementsService(this.prisma).assertFeatureAllowed(companyId, 'taxes', tx);
         }
@@ -2156,6 +2319,7 @@ export class SalesService {
             userId: user.id,
             companyId,
             clientRequestId,
+            initialRequestSnapshot: initialRequestSnapshot as unknown as Prisma.InputJsonValue,
             ...(posTicketId ? { posTicketId } : {}),
             sourceQuotationId,
             customerId,
@@ -2342,6 +2506,10 @@ export class SalesService {
           const prepared = await preparationResult.catch((error: unknown) => {
             // Only local preparation inside this sale transaction is covered.
             // Dispatch errors after a committed sale must remain uncertain.
+            if (error instanceof EcfDocumentValidationError) {
+              throw new BadRequestException({ code: "ECF_EMISSION_CONTRACT_BLOCKED",
+                message: "No se registró la venta. Revisa los importes y datos fiscales antes de volver a cobrar." });
+            }
             if (error instanceof ConflictException && error.message === "ECF_EMISSION_CONTRACT_BLOCKED") {
               throw new ConflictException({ code: "ECF_EMISSION_CONTRACT_BLOCKED",
                 message: "No se registró la venta. Revisa los datos fiscales de la factura antes de volver a cobrar." });
@@ -2349,6 +2517,11 @@ export class SalesService {
             throw error;
           });
           if (!prepared.ok) {
+            // Local precision failures roll back the transaction. HTTP400 also
+            // lets existing clients release them without knowing a new code.
+            if (["ECF_LINE_AMOUNT_NOT_REPRESENTABLE", "ECF_QUANTITY_PRECISION_UNSUPPORTED"].includes(prepared.code)) {
+              throw new BadRequestException({ code: prepared.code, message: prepared.safeMessage });
+            }
             throw new ConflictException({ code: prepared.code, message: prepared.safeMessage });
           }
         }
@@ -2385,7 +2558,7 @@ export class SalesService {
             .closeSettledTicketInTransaction(tx, user, posTicketId);
         }
         return createdSale;
-      }, SALE_TRANSACTION_OPTIONS);
+      }, { ...SALE_TRANSACTION_OPTIONS, isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
       perf?.mark("transaction");
       this.emitSaleEvent(companyId, "sale.created", sale.id, {
         userId: user.id,
@@ -2869,6 +3042,13 @@ export class SalesService {
   private async prepareRefundCreditNote(user: TenantUser, companyId: string, originalSaleId: string, refundSaleId: string, reason?: string) {
     const pending = (code: string, message = "La devolución quedó registrada; su nota E34 requiere seguimiento fiscal.") => ({ pending: true as const, code, message });
     try {
+      const refund = await this.prisma.sale.findFirst({ where: { id: refundSaleId, companyId,
+        refundedSaleId: originalSaleId, kind: "refund", isDeleted: false },
+        select: { totalSold: true, taxableBase: true, exemptAmount: true, taxAmount: true } });
+      // A quantity-only return has no fiscal amount to credit. The E34 contract
+      // requires a positive amount; keep the inventory/return record without a
+      // false pending fiscal obligation.
+      if (refund && [refund.totalSold, refund.taxableBase, refund.exemptAmount, refund.taxAmount].every(value => value?.isZero())) return null;
       const original = await this.prisma.ecfElectronicDocument.findFirst({ where: { companyId, sourceType: "SALE", sourceId: originalSaleId,
         documentType: { in: ["E31", "E32"] } }, orderBy: { createdAt: "desc" }, select: { id: true, status: true, fiscalDocument: true, externalDocumentNumber: true } });
       if (!original) {
@@ -2910,7 +3090,7 @@ export class SalesService {
         originalDocumentId: original.id, clientRequestId: ecfRefundRequestId(refundSaleId),
         refundKind: total ? "TOTAL" : "PARTIAL", ...(total ? {} : { lines }), modificationCode: total ? 1 : 3,
         modificationReason: "Devolución de venta", paymentType: 1, creditNoteIndicator: 0,
-      });
+      }, refundSaleId);
       if (!result.ok) {
         this.logger.warn("ECF_E34_CREDIT_NOT_PREPARED company=" + companyId + " refund=" + refundSaleId + " code=" + result.code);
         return pending(result.code, result.safeMessage);
@@ -3062,7 +3242,7 @@ export class SalesService {
         const originalItems = new Map(
           sale.items.map((item) => [item.id, item]),
         );
-        const { financialReturned, inventoryReturned } = await this.returnQuantityMaps(
+        const { financialReturned, inventoryReturned, financialAmounts } = await this.returnQuantityMaps(
           tx, companyId, saleId, sale.items.map((item) => item.id),
         );
         const requestedInput =
@@ -3091,7 +3271,7 @@ export class SalesService {
           ([saleItemId, qty]) => ({ saleItemId, qty }),
         );
         const restoreInventory = dto.restoreInventory !== false;
-        const refundItems = requestedItems.map((request, index) => {
+        const validatedRefundItems = requestedItems.map((request, index) => {
           const original = originalItems.get(request.saleItemId);
           if (!original) {
             throw new BadRequestException(
@@ -3142,35 +3322,32 @@ export class SalesService {
               });
             }
           }
-          const ratio = request.qty.div(original.qty);
-          const subtotalCost = original.subtotalCost
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const lineTotal = original.subtotalSold
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const taxableBase = original.taxableBase
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const taxAmount = original.taxAmount
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const exemptAmount = original.exemptAmount
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const lineDiscountAmount = original.lineDiscountAmount
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
-          const grossAmount = original.grossAmount
-            .mul(ratio)
-            .toDecimalPlaces(2)
-            .neg();
+          return { original, request };
+        });
+        let allocated: ReturnType<typeof allocateRefundMoney>;
+        try {
+          const fiscalTotal = sale.items.reduce((sum, item) => sum.plus(item.taxableBase).plus(item.exemptAmount).plus(item.taxAmount), new Prisma.Decimal(0));
+          allocated = allocateRefundMoney({ originals: sale.items.map(item => ({ ...item,
+            // Legacy rows may store net subtotalSold; the frozen header and tax
+            // components together must prove the gross amount before using it.
+            subtotalSold: fiscalTotal.eq(sale.totalSold) ? item.taxableBase.plus(item.exemptAmount).plus(item.taxAmount) : item.subtotalSold,
+            taxExempt: item.taxExempt || !sale.fiscalTaxEnabled,
+          })), previous: financialAmounts, requested: requestedItems });
+        }
+        catch (error) {
+          if (!(error instanceof RefundMoneyAllocationError)) throw error;
+          throw new BadRequestException({ code: error.message,
+            message: "Los importes ya devueltos necesitan revisión antes de otra devolución. No se registró ningún cambio." });
+        }
+        const refundItems = validatedRefundItems.map(({ original, request }) => {
+          const amounts = allocated.get(original.id)!;
+          const subtotalCost = amounts.cost.neg();
+          const lineTotal = amounts.total.neg();
+          const taxableBase = amounts.base.neg();
+          const taxAmount = amounts.tax.neg();
+          const exemptAmount = amounts.exempt.neg();
+          const lineDiscountAmount = amounts.discount.neg();
+          const grossAmount = amounts.gross.neg();
           const commercialProfit = lineTotal.minus(subtotalCost);
           const netTaxProfit = taxableBase
             .plus(exemptAmount)
@@ -3774,6 +3951,17 @@ export class SalesService {
   ): NormalizedSaleItem {
     const qty = new Prisma.Decimal(item.qty);
     const priceSoldUnit = new Prisma.Decimal(item.priceSoldUnit);
+    const rawOriginal = item.originalUnitPriceSnapshot === undefined
+      ? undefined : new Prisma.Decimal(item.originalUnitPriceSnapshot);
+    if (!priceSoldUnit.eq(priceSoldUnit.toDecimalPlaces(2)) ||
+        (rawOriginal !== undefined && !rawOriginal.eq(rawOriginal.toDecimalPlaces(2)))) {
+      throw new BadRequestException({
+        code: "SALE_UNIT_PRICE_PRECISION_UNSUPPORTED",
+        message: `El precio comercial del item #${index + 1} debe expresarse en centavos. Revisa el descuento antes de cobrar.`,
+      });
+    }
+    const originalUnitPriceSnapshot = rawOriginal === undefined
+      ? undefined : Prisma.Decimal.max(rawOriginal, priceSoldUnit);
 
     if (qty.lte(0)) {
       throw new BadRequestException(`Cantidad inválida en item #${index + 1}`);
@@ -3797,8 +3985,8 @@ export class SalesService {
       });
 
       const costUnitSnapshot = new Prisma.Decimal(product.costo);
-      const subtotalSold = qty.mul(priceSoldUnit);
-      const subtotalCost = qty.mul(costUnitSnapshot);
+      const subtotalSold = qty.mul(priceSoldUnit).toDecimalPlaces(2);
+      const subtotalCost = qty.mul(costUnitSnapshot).toDecimalPlaces(2);
       const profit = subtotalSold.minus(subtotalCost);
 
       return {
@@ -3810,10 +3998,8 @@ export class SalesService {
         qty,
         ...unitSnapshotFields(product.unitOfMeasure),
         priceSoldUnit,
-        originalUnitPriceSnapshot:
-          item.originalUnitPriceSnapshot === undefined
-            ? undefined
-            : new Prisma.Decimal(item.originalUnitPriceSnapshot),
+        manualUnitPriceOverride: item.manualUnitPriceOverride === true,
+        originalUnitPriceSnapshot,
         ...this.priceListSnapshotFields(item),
         costUnitSnapshot,
         subtotalSold,
@@ -3846,10 +4032,11 @@ export class SalesService {
       );
     }
 
-    const costUnitSnapshot = new Prisma.Decimal(item.costUnitSnapshot);
-    if (costUnitSnapshot.lt(0)) {
+    const rawCostUnit = new Prisma.Decimal(item.costUnitSnapshot);
+    if (rawCostUnit.lt(0)) {
       throw new BadRequestException(`Costo inválido en item #${index + 1}`);
     }
+    const costUnitSnapshot = rawCostUnit.toDecimalPlaces(2);
     const externalUnit = this.externalUnitSnapshot(item);
     if (this.hasExternalUnitSnapshot(item)) {
       validateQuantityForUnit({
@@ -3859,8 +4046,8 @@ export class SalesService {
       });
     }
 
-    const subtotalSold = qty.mul(priceSoldUnit);
-    const subtotalCost = qty.mul(costUnitSnapshot);
+    const subtotalSold = qty.mul(priceSoldUnit).toDecimalPlaces(2);
+    const subtotalCost = qty.mul(costUnitSnapshot).toDecimalPlaces(2);
     const profit = subtotalSold.minus(subtotalCost);
 
     return {
@@ -3872,10 +4059,8 @@ export class SalesService {
       qty,
       ...unitSnapshotFields(externalUnit),
       priceSoldUnit,
-      originalUnitPriceSnapshot:
-        item.originalUnitPriceSnapshot === undefined
-          ? undefined
-          : new Prisma.Decimal(item.originalUnitPriceSnapshot),
+      manualUnitPriceOverride: item.manualUnitPriceOverride === true,
+      originalUnitPriceSnapshot,
       ...this.priceListSnapshotFields(item),
       costUnitSnapshot,
       subtotalSold,
@@ -3891,10 +4076,16 @@ export class SalesService {
     };
   }
 
+  private quotationAlreadyInvoiced(saleId: string) {
+    return new ConflictException({ code: "SOURCE_QUOTATION_ALREADY_INVOICED",
+      message: "Esta cotización ya tiene una venta registrada. Consulta esa venta; no vuelvas a cobrarla.", saleId });
+  }
+
   private priceListSnapshotFields(item: CreateSaleItemDto) {
     const snapshot: Prisma.InputJsonValue | undefined =
-      item.appliedPriceListId || item.appliedPricingRuleId
+      item.appliedPriceListId || item.appliedPricingRuleId || item.manualUnitPriceOverride
         ? {
+            ...(item.manualUnitPriceOverride === true ? { manualUnitPriceOverride: true } : {}),
             priceListId: item.appliedPriceListId ?? null,
             priceListName: item.appliedPriceListNameSnapshot ?? null,
             ruleId: item.appliedPricingRuleId ?? null,
@@ -3923,7 +4114,7 @@ export class SalesService {
         Boolean(dto.priceListId) ||
         dto.priceListManualOverride === true ||
         dto.items.some(
-          (item) => item.appliedPriceListId || item.appliedPricingRuleId,
+          (item) => item.appliedPriceListId || item.appliedPricingRuleId || item.manualUnitPriceOverride,
         );
       if (hasWholesalePayload) {
         throw new BadRequestException(
@@ -3948,6 +4139,7 @@ export class SalesService {
         productId: item.productId,
         quantity: item.qty,
         unitPrice: item.priceSoldUnit,
+        manualUnitPriceOverride: item.manualUnitPriceOverride,
         appliedPriceListId: item.appliedPriceListId,
         appliedPricingRuleId: item.appliedPricingRuleId,
       })),

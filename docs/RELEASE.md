@@ -4,6 +4,25 @@ Last audited: 2026-09-02.
 
 Do not deploy during ordinary development tasks. Production is protected by default.
 
+## Recovery technical closure rollout gate (2026-12-12 candidate)
+
+Keep `RECOVERY_AUTO_CLOSE_UNREGISTERED_ENABLED` disabled until every backend
+instance uses the shared registration lock and closed-identity guard. Then
+release the updated clients that validate the typed proof, preserve the closure
+journal and advance ticket attempt revisions. A source opts in by sending
+X-Recovery-Closure-Version:1 with its original immutable metadata. Do not enable
+the flag during a mixed backend deployment. Changing production configuration
+requires separate explicit authorization under AGENTS.md.
+
+Disabling the flag is the stop switch for new automatic negative decisions;
+it does not remove existing closure evidence. Any rollback after a closure must
+retain the registration guard. Deploying an older writer that ignores closed
+identities would invalidate the late-request protection. No tombstone cleanup,
+mass backfill or automatic re-creation of financial records is part of rollout.
+This phase adds no database migration; earlier pending fiscal work retains its
+own migration and release requirements. Existing data and source journals are
+not repaired in production by local verification.
+
 ## Pre-Release Checkpoint
 
 - Confirm release scope and owner approval.

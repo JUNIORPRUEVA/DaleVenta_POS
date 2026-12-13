@@ -33,6 +33,21 @@ describe("e-CF fiscal core", () => {
     }
   });
 
+  it("rounds ITBIS once per rate and still rejects incorrect header taxes", () => {
+    const document = { ...validE31WithItbis,
+      lines: Array.from({ length: 6 }, (_, index) => ({ ...validE31WithItbis.lines[0],
+        lineNumber: index + 1, quantity: "1", unitPrice: "0.03", discountAmount: "0" })),
+      totals: { subtotal: "0.18", taxableBase: "0.18", exemptAmount: "0",
+        discountAmount: "0", itbisAmount: "0.03", total: "0.21" },
+    };
+    expect(validateEcfDocument(document)).toEqual({ ok: true, errors: [] });
+    expect(mapEcfToAlanubeDom(document).payload.totals.itbis1Total).toBe(0.03);
+    const bad = validateEcfDocument({ ...document,
+      totals: { ...document.totals, itbisAmount: "0.06", total: "0.24" } });
+    expect(bad.ok).toBe(false);
+    expect(bad.errors.map(error => error.code)).toContain("ECF_TOTAL_ITBIS_MISMATCH");
+  });
+
   it("returns structured validation errors for invalid fixtures", () => {
     for (const fixture of Object.values(invalidFixtures)) {
       const result = validateEcfDocument(fixture);
