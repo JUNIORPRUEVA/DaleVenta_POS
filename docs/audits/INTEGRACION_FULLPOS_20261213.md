@@ -64,6 +64,13 @@ completo de backend y Flutter, compilación API, análisis, regresión PostgreSQ
 y gates remotos sobre la rama integrada. Los resultados definitivos se adjuntan
 al PR; este informe no presenta una comprobación en curso como aprobada.
 
+En la worktree integrada ya terminaron: `npm run api:build` PASS;
+`flutter analyze --no-pub` sin incidencias; conjunto backend completo no-e2e
+3,474 PASS/747 omitidas condicionadas; cinco suites PostgreSQL reales con170
+PASS (facturación, devoluciones, adaptación fiscal, cotizaciones y recuperación).
+El conjunto completo Flutter y los gates remotos continúan al registrar esta
+actualización; sus resultados finales se publicarán en la descripción del PR75.
+
 No se han mezclado cambios de APPYRA CRM o APPYRA IA en el repositorio FullPOS.
 Este inventario no afirma acceso a conversaciones no disponibles: usa código,
 ramas, worktrees y documentos realmente encontrados en disco y GitHub.

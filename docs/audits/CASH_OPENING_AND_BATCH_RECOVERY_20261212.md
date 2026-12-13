@@ -176,4 +176,3 @@ fase qué fallo originó su primer pendiente.
 GO para esta implementación local validada. La resolución efectiva en el negocio
 y su publicación siguen pendientes; no se garantiza ausencia absoluta de futuros
 fallos de red, permisos, datos o dispositivos.
-
