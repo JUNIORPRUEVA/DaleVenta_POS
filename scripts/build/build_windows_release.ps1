@@ -252,6 +252,7 @@ try {
   Write-Step "Version source: $appRelativePath\pubspec.yaml -> $($version.PubspecValue)"
   Write-Step "Commit SHA: $commitSha"
   Assert-ShortRealWindowsBuildPath -AppRoot $appRoot
+  & (Join-Path $repoRoot 'scripts\build\ensure_vc_redist.ps1')
   $createdBuildEnv = New-BuildEnvIfMissing `
     -AppRoot $appRoot `
     -ApiBaseUrl $ApiBaseUrl `

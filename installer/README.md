@@ -15,7 +15,8 @@ Esta carpeta empaqueta la aplicacion Windows con Inno Setup desde archivos del r
 `updates` contiene el estado y los paquetes del actualizador. El instalador debe
 crearlo con permiso de modificacion para usuarios estandar, igual que las otras
 carpetas mutables. Los permisos de `app` y `updater` no se amplian.
-- Redistributables opcionales: `installer/redist/VC_redist.x64.exe` y `installer/redist/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`
+- Obligatorio: `installer/redist/VC_redist.x64.exe`, redistribuible v14 x64 con firma Microsoft valida. Los scripts de build lo descargan desde Microsoft si falta; un archivo presente pero invalido detiene la compilacion. `setup.iss` tambien rechaza una compilacion directa sin este requisito.
+- Redistribuible opcional: `installer/redist/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`.
 
 ### Por que el nombre visible y la carpeta difieren
 
