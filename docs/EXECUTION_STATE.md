@@ -1,5 +1,27 @@
 # Execution State
 
+## Integración para PR — 2026-12-13
+
+Autorización actual del propietario: reunir trabajos y abrir PR hacia
+`production-main`, preparando el despliegue. Worktree propia
+`C:/t/fp-integracion-fullpos-20261213`, rama `integration/fullpos-cierre-20261213`.
+Base remota actualizada `1a1f2d4e2`; snapshot fiscal/recuperación `2cffcfc32` y
+commit de recibos `7a54a4f01`, integrados sin conflictos en `94126a8c9`.
+Antes de los documentos de integración, el árbol era idéntico al candidato
+previamente validado. Nuevos conjuntos completos de pruebas se ejecutan en esta
+worktree. No se confunden los resultados anteriores con los que siguen en curso.
+
+Se revisaron28 worktrees anteriores más la copia original. Los cambios antiguos
+de planes/updater/móvil están incorporados o evolucionados; los registrantes y
+capturas generados no sustituyen código actual. El instalador VC++ antiguo se
+preserva como parche documental inactivo, pendiente de aceptación en VM limpia.
+No se pierde ni elimina ninguna worktree. Inventario y plan de despliegue:
+`docs/audits/INTEGRACION_FULLPOS_20261213.md`.
+
+Sin merge a la rama protegida ni migración/configuración/deploy productivos.
+El cierre técnico sigue apagado hasta el despliegue compatible y su autorización
+de configuración. Publicación Windows requiere artefacto/versión posteriores.
+
 ## Continuidad de checkout y recuperación — validación local, 2026-12-12
 
 Se añadió comprobación del intento original al pulsar Cobrar, antes de derivar

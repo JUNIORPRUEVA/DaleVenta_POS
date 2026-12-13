@@ -1,0 +1,642 @@
+diff --git a/installer/README.md b/installer/README.md
+index df8e27e80..a62cc1bb1 100644
+--- a/installer/README.md
++++ b/installer/README.md
+@@ -11,7 +11,8 @@ Esta carpeta empaqueta la aplicacion Windows con Inno Setup desde archivos del r
+ - Raiz oficial instalada: `C:\Program Files\DaleVentas POS` (define `MyAppFolderName`)
+ - Runtime Flutter instalado en: `C:\Program Files\DaleVentas POS\app`
+ - Datos locales preservados: `databases`, `media_cache`, `logs`, `config`
+-- Redistributables opcionales: `installer/redist/VC_redist.x64.exe` y `installer/redist/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`
++- Runtime obligatorio: `installer/redist/VC_redist.x64.exe` (Microsoft Visual C++ 2015-2022 x64)
++- Redistributable opcional: `installer/redist/MicrosoftEdgeWebView2RuntimeInstallerX64.exe`
+ 
+ ### Por que el nombre visible y la carpeta difieren
+ 
+@@ -38,14 +39,26 @@ ejecutable, el acceso directo y este instalador, ademas del maestro cuadrado
+ para los iconos launcher de Android. No corras `flutter_launcher_icons` con
+ `windows.generate: true`: sobrescribiria el `.ico` con uno de una sola resolucion.
+ 
+-`installer/redist/` esta ignorado por git para no versionar binarios de terceros. Si esos instaladores estan presentes se incluyen y se ejecutan de forma silenciosa; si no estan presentes, el instalador se genera sin ellos.
++`installer/redist/` esta ignorado por git para no versionar binarios de terceros. Eso significa que cada worktree de build se crea **sin** esos archivos.
+ 
+ ## Redistributables
+ 
+-- `VC_redist.x64.exe`: Microsoft Visual C++ Redistributable x64. Usar solo el instalador oficial de Microsoft.
+-- `MicrosoftEdgeWebView2RuntimeInstallerX64.exe`: Microsoft Edge WebView2 Evergreen Runtime. Usar solo el instalador oficial de Microsoft.
++### Microsoft Visual C++ 2015-2022 x64 (obligatorio)
+ 
+-No copies binarios desde carpetas historicas de otra maquina/proyecto. Descargalos desde Microsoft cuando se decida empaquetarlos y valida licencia/hash antes de publicar.
++`fullpos_cloud.exe` y `FullposUpdater.exe` se compilan contra el CRT dinamico de MSVC e importan `vcruntime140.dll`, `vcruntime140_1.dll` y `msvcp140.dll`. Esas DLL no forman parte de Windows: sin el redistributable, una instalacion nueva falla al iniciar con `No se encontro VCRUNTIME140.dll`.
++
++Por eso el runtime es obligatorio y el build lo garantiza solo:
++
++- `scripts/build/ensure_vc_redist.ps1` descarga `https://aka.ms/vs/17/release/vc_redist.x64.exe` si falta y valida que la firma Authenticode sea de Microsoft. Si la firma no es valida, aborta el build.
++- `find_and_build_inno.ps1` ejecuta ese aprovisionamiento antes de invocar ISCC.
++- `setup.iss` falla en cerrado (`#error`) si el archivo no esta: nunca mas se generara un instalador sin runtime.
++- En tiempo de instalacion, `[Code]` comprueba `vcruntime140.dll`, `vcruntime140_1.dll` y `msvcp140.dll` en `System32`; si faltan, ejecuta el redistributable en silencio y, si no queda operativo, cancela la instalacion con un mensaje claro antes de copiar archivos.
++
++### Microsoft Edge WebView2 (opcional)
++
++`MicrosoftEdgeWebView2RuntimeInstallerX64.exe`: Microsoft Edge WebView2 Evergreen Runtime (solo el instalador oficial de Microsoft). La app no usa WebView2 hoy, por lo que no se empaqueta en los builds de release.
++
++No copies binarios desde carpetas historicas de otra maquina/proyecto ni DLL sueltas.
+ 
+ ## Generar el setup
+ 
+diff --git a/installer/find_and_build_inno.ps1 b/installer/find_and_build_inno.ps1
+index c2d5cb892..daa7a4fb0 100644
+--- a/installer/find_and_build_inno.ps1
++++ b/installer/find_and_build_inno.ps1
+@@ -123,6 +123,16 @@ if (-not $isccPath) {
+ 
+ Assert-DaleVentasReleaseSource -Path (Join-Path $installerDir $SourceDir)
+ 
++# El instalador depende del Microsoft Visual C++ 2015-2022 x64 (vcruntime140.dll).
++# `installer/redist/` esta ignorado por git, asi que en cada worktree de build el
++# archivo puede faltar: aprovisionarlo antes de compilar y abortar si no es un
++# binario oficial firmado por Microsoft. Nunca se empaqueta un setup sin runtime.
++$ensureVcRedist = Join-Path $repoRoot 'scripts\build\ensure_vc_redist.ps1'
++if (-not (Test-Path -LiteralPath $ensureVcRedist)) {
++  throw "No se encontro el aprovisionador del runtime VC++: $ensureVcRedist"
++}
++& $ensureVcRedist | Out-Null
++
+ $before = if (Test-Path $outputExe) { (Get-Item $outputExe).LastWriteTimeUtc.ToString('o') } else { '' }
+ 
+ & $isccPath $setupScript "/DMyAppVersion=$Version" "/DMyAppBuildNumber=$BuildNumber" "/DMyAppVersionInfo=$VersionInfo" "/DMyAppSourceDir=$SourceDir" *> $reportPath
+diff --git a/installer/setup.iss b/installer/setup.iss
+index eedd54527..bc6918941 100644
+--- a/installer/setup.iss
++++ b/installer/setup.iss
+@@ -33,10 +33,25 @@
+ #ifndef MyAppSourceDir
+ #define MyAppSourceDir "..\apps\fulltech_app\build\windows\x64\runner\Release"
+ #endif
++#ifndef MyAppOutputDir
++#define MyAppOutputDir "output"
++#endif
+ #define BrandSetupIcon "..\apps\fulltech_app\windows\runner\resources\app_icon.ico"
+ #define VcRedistPath "redist\VC_redist.x64.exe"
+ #define WebView2RedistPath "redist\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"
+ 
++; El ejecutable y el updater importan vcruntime140.dll, vcruntime140_1.dll y
++; msvcp140.dll (CRT dinamico de MSVC). Sin el redistributable oficial de Microsoft
++; una instalacion nueva falla al iniciar con "No se encontro VCRUNTIME140.dll".
++; `installer/redist/` esta ignorado por git, asi que aqui se falla en cerrado:
++; nunca mas se generara un instalador sin el runtime.
++#ifexist VcRedistPath
++  #define HasVcRedist
++#endif
++#ifndef HasVcRedist
++  #error Falta redist\VC_redist.x64.exe (Microsoft Visual C++ 2015-2022 x64). Ejecuta scripts\build\ensure_vc_redist.ps1 o compila con scripts\build\build_windows_release.ps1, que lo descarga y valida la firma de Microsoft.
++#endif
++
+ [Setup]
+ AppId={{0ED49D5E-6E78-4F11-8E78-6D37FDE2078A}
+ AppName={#MyAppName}
+@@ -51,7 +66,7 @@ DefaultDirName={autopf}\{#MyAppFolderName}
+ UsePreviousAppDir=no
+ DefaultGroupName={#MyAppName}
+ DisableProgramGroupPage=yes
+-OutputDir=output
++OutputDir={#MyAppOutputDir}
+ OutputBaseFilename=FullPOS-Setup-{#MyAppVersion}-{#MyAppBuildNumber}
+ Compression=lzma
+ SolidCompression=yes
+@@ -73,9 +88,8 @@ Name: "{app}\config"; Permissions: users-modify; Flags: uninsneveruninstall
+ [Files]
+ Source: "{#MyAppSourceDir}\*"; DestDir: "{app}\app"; Excludes: "*.pdb,*.ilk,*.exp,*.lib,updater\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+ Source: "{#MyAppSourceDir}\updater\FullposUpdater.exe"; DestDir: "{app}\updater"; Flags: ignoreversion
+-#ifexist VcRedistPath
+-Source: "{#VcRedistPath}"; DestDir: "{tmp}"; Flags: deleteafterinstall
+-#endif
++; El runtime se extrae bajo demanda desde [Code]: solo se ejecuta si falta en la maquina.
++Source: "{#VcRedistPath}"; DestDir: "{tmp}"; Flags: dontcopy
+ #ifexist WebView2RedistPath
+ Source: "{#WebView2RedistPath}"; DestDir: "{tmp}"; Flags: deleteafterinstall
+ #endif
+@@ -96,10 +110,77 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\app\{#MyAppExeName}"; Worki
+ Name: "desktopicon"; Description: "Crear icono en el escritorio"; GroupDescription: "Opciones adicionales:"; Flags: unchecked
+ 
+ [Run]
+-#ifexist VcRedistPath
+-Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Instalando Microsoft Visual C++ Runtime..."; Flags: waituntilterminated
+-#endif
+ #ifexist WebView2RedistPath
+ Filename: "{tmp}\MicrosoftEdgeWebView2RuntimeInstallerX64.exe"; Parameters: "/silent /install"; StatusMsg: "Instalando Microsoft Edge WebView2 Runtime..."; Flags: waituntilterminated
+ #endif
+ Filename: "{app}\app\{#MyAppExeName}"; Description: "Abrir {#MyAppName}"; WorkingDir: "{app}\app"; Flags: nowait postinstall skipifsilent
++
++[Code]
++const
++  VcRedistFileName = 'VC_redist.x64.exe';
++
++function VcRuntimeFilePresent(const FileName: String): Boolean;
++begin
++  Result := FileExists(ExpandConstant('{sys}\') + FileName);
++end;
++
++{ fullpos_cloud.exe y FullposUpdater.exe importan estas tres DLL. Si estan en
++  System32 el runtime MSVC 2015-2022 x64 ya esta disponible y no hace falta
++  instalar nada. }
++function VcRuntimeReady(): Boolean;
++begin
++  Result := VcRuntimeFilePresent('vcruntime140.dll') and
++            VcRuntimeFilePresent('vcruntime140_1.dll') and
++            VcRuntimeFilePresent('msvcp140.dll');
++end;
++
++{ Se ejecuta antes de copiar archivos: si el runtime no se puede dejar listo,
++  la instalacion se cancela con un mensaje claro en lugar de dejar una app rota. }
++function PrepareToInstall(var NeedsRestart: Boolean): String;
++var
++  RedistPath: String;
++  ResultCode: Integer;
++begin
++  Result := '';
++
++  if VcRuntimeReady() then
++  begin
++    Log('Visual C++ runtime x64 ya instalado; no se ejecuta el redistributable.');
++    exit;
++  end;
++
++  Log('Visual C++ runtime x64 ausente; instalando el redistributable oficial de Microsoft.');
++  ExtractTemporaryFile(VcRedistFileName);
++  RedistPath := ExpandConstant('{tmp}\') + VcRedistFileName;
++
++  if not Exec(RedistPath, '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
++  begin
++    Result := 'No se pudo ejecutar el instalador de Microsoft Visual C++ Redistributable. ' +
++              'Descargalo de https://aka.ms/vs/17/release/vc_redist.x64.exe, instalalo y vuelve a ejecutar este instalador.';
++    exit;
++  end;
++
++  Log(Format('vc_redist exit code=%d', [ResultCode]));
++
++  { 0 = instalado, 1638 = ya existe una version igual o superior,
++    3010 = instalado pero Windows recomienda reiniciar. }
++  if (ResultCode <> 0) and (ResultCode <> 1638) and (ResultCode <> 3010) then
++  begin
++    Result := Format('Microsoft Visual C++ Redistributable no se pudo instalar (codigo %d). ' +
++                     'Descargalo de https://aka.ms/vs/17/release/vc_redist.x64.exe, instalalo y vuelve a ejecutar este instalador. ' +
++                     'Si el problema continua, contacta al soporte de FullPOS.', [ResultCode]);
++    exit;
++  end;
++
++  if not VcRuntimeReady() then
++  begin
++    Result := 'El runtime de Visual C++ quedo incompleto (falta vcruntime140.dll). ' +
++              'Reinicia Windows y vuelve a ejecutar este instalador.';
++    exit;
++  end;
++
++  { En una actualizacion silenciosa no se debe reiniciar la maquina sola. }
++  if (ResultCode = 3010) and (not WizardSilent()) then
++    NeedsRestart := True;
++end;
++
+
+diff --git a/scripts/build/ensure_vc_redist.ps1 b/scripts/build/ensure_vc_redist.ps1
+new file mode 100644
+--- /dev/null
++++ b/scripts/build/ensure_vc_redist.ps1
+@@ -0,0 +1,120 @@
++<#
++.SYNOPSIS
++Garantiza el Microsoft Visual C++ Redistributable 2015-2022 x64 oficial en installer\redist.
++
++.DESCRIPTION
++El ejecutable Windows (fullpos_cloud.exe) y el updater (FullposUpdater.exe) se compilan
++contra el CRT dinamico de MSVC: importan vcruntime140.dll, vcruntime140_1.dll y
++msvcp140.dll. Esos binarios no forman parte de Windows; solo existen si el
++"Microsoft Visual C++ Redistributable 2015-2022 x64" esta instalado.
++
++`installer/redist/` esta ignorado por git (`installer/.gitignore` -> `/redist/`), por lo
++que cada worktree de build (por ejemplo C:\src\fullpos-145) se crea SIN el archivo y el
++instalador salia sin el runtime, rompiendo instalaciones nuevas con
++"No se encontro VCRUNTIME140.dll".
++
++Este script elimina esa dependencia del estado local de la maquina:
++  1. Si el archivo existe y esta firmado validamente por Microsoft -> se reutiliza.
++  2. Si falta -> se descarga de la URL oficial de Microsoft (aka.ms) y se valida la firma.
++  3. Si la firma no es de Microsoft o es invalida -> aborta el build.
++
++No descarga DLL sueltas ni binarios de terceros: solo el instalador oficial de Microsoft.
++
++.PARAMETER RedistPath
++Ruta destino. Por defecto installer\redist\VC_redist.x64.exe.
++
++.PARAMETER DownloadUrl
++URL oficial de Microsoft. Por defecto el redirector "latest" de VS 2017-2022 x64.
++
++.PARAMETER Force
++Vuelve a descargar aunque el archivo exista y sea valido.
++#>
++param(
++  [string]$RedistPath,
++  [string]$DownloadUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe',
++  [switch]$Force
++)
++
++$ErrorActionPreference = 'Stop'
++
++if ([string]::IsNullOrWhiteSpace($RedistPath)) {
++  $RedistPath = Join-Path (Join-Path (Join-Path $PSScriptRoot '..\..') 'installer\redist') 'VC_redist.x64.exe'
++}
++$RedistPath = [IO.Path]::GetFullPath($RedistPath)
++$redistDir = Split-Path -Parent $RedistPath
++$minimumBytes = 10MB
++
++function Write-Step {
++  param([string]$Message)
++  Write-Host "[fullpos-vcredist] $Message"
++}
++
++function Get-MicrosoftSignature {
++  param([string]$Path)
++
++  $signature = Get-AuthenticodeSignature -LiteralPath $Path
++  $subject = if ($signature.SignerCertificate) { $signature.SignerCertificate.Subject } else { '' }
++  return [pscustomobject]@{
++    Status = [string]$signature.Status
++    Subject = $subject
++    IsMicrosoft = ($signature.Status -eq 'Valid') -and ($subject -like '*Microsoft Corporation*')
++  }
++}
++
++function Assert-OfficialRedist {
++  param([string]$Path)
++
++  $item = Get-Item -LiteralPath $Path
++  if ($item.Length -lt $minimumBytes) {
++    throw "VC_redist.x64.exe es demasiado pequeno ($($item.Length) bytes). Descarga incompleta o pagina de error. Ruta: $Path"
++  }
++
++  $signature = Get-MicrosoftSignature -Path $Path
++  if (-not $signature.IsMicrosoft) {
++    throw "VC_redist.x64.exe no esta firmado validamente por Microsoft. Status=$($signature.Status) Subject=$($signature.Subject). No se usara este binario."
++  }
++
++  return [pscustomobject]@{
++    Path = $item.FullName
++    SizeBytes = $item.Length
++    Sha256 = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
++    Signer = $signature.Subject
++  }
++}
++
++if ((Test-Path -LiteralPath $RedistPath) -and -not $Force) {
++  try {
++    $existing = Assert-OfficialRedist -Path $RedistPath
++    Write-Step "Redistributable presente y firmado por Microsoft: $($existing.Path)"
++    Write-Step "SHA256=$($existing.Sha256) SIZE=$($existing.SizeBytes)"
++    return $existing
++  } catch {
++    Write-Step "El archivo existente no es valido; se descargara de nuevo. Detalle: $($_.Exception.Message)"
++  }
++}
++
++if (-not (Test-Path -LiteralPath $redistDir)) {
++  New-Item -ItemType Directory -Path $redistDir -Force | Out-Null
++}
++
++$tempPath = "$RedistPath.download"
++if (Test-Path -LiteralPath $tempPath) {
++  Remove-Item -LiteralPath $tempPath -Force
++}
++
++try {
++  Write-Step "Descargando el redistributable oficial de Microsoft: $DownloadUrl"
++  Invoke-WebRequest -Uri $DownloadUrl -OutFile $tempPath -UseBasicParsing -TimeoutSec 600
++  $verified = Assert-OfficialRedist -Path $tempPath
++  Move-Item -LiteralPath $tempPath -Destination $RedistPath -Force
++} finally {
++  if (Test-Path -LiteralPath $tempPath) {
++    Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
++  }
++}
++
++$result = Assert-OfficialRedist -Path $RedistPath
++Write-Step "Redistributable listo: $($result.Path)"
++Write-Step "SHA256=$($result.Sha256) SIZE=$($result.SizeBytes)"
++Write-Step "Firmante: $($result.Signer)"
++return $result
+
+diff --git a/scripts/release/verify_windows_installer_clean_vm.ps1 b/scripts/release/verify_windows_installer_clean_vm.ps1
+new file mode 100644
+--- /dev/null
++++ b/scripts/release/verify_windows_installer_clean_vm.ps1
+@@ -0,0 +1,311 @@
++<#
++.SYNOPSIS
++Verifica el instalador Windows de FullPOS en una VM Windows LIMPIA (sin Visual C++ 2015-2022 x64).
++
++.DESCRIPTION
++Automatiza la prueba de aceptacion del instalador corregido:
++  Fase 0  Comprueba que el entorno esta limpio (sin vcruntime140.dll en System32).
++  Fase 1  (Opcional) Instala la version anterior y documenta el fallo de arranque.
++  Fase 2  Instala/actualiza con el instalador nuevo y valida el codigo de salida.
++  Fase 3  Verifica que el runtime de Visual C++ queda operativo.
++  Fase 4  Verifica el payload instalado (app, updater, desinstalador).
++  Fase 5  Crea centinelas de datos (databases, media_cache, logs, config).
++  Fase 6  Primer inicio de la app (proceso vivo + ventana).
++  Fase 7  Reinstalacion sobre la instalacion existente y preservacion de centinelas.
++  Fase 8  FullposUpdater.exe --verify-only sobre el paquete nuevo.
++  Fase 9  Resumen PASS/FAIL y JSON de evidencia.
++
++Cada fase escribe evidencia en un log y en summary.json. Al final imprime la ruta
++de la carpeta para enviarla como evidencia.
++
++IMPORTANTE: instala FullPOS en la maquina donde se ejecuta. Usarlo solo en una VM
++o equipo de prueba. Aborta si detecta Visual C++ ya instalado (entorno no limpio).
++
++.EXAMPLE
++powershell -ExecutionPolicy Bypass -File verify_windows_installer_clean_vm.ps1 `
++  -InstallerPath 'C:\evidencia\FullPOS-Setup-1.0.6-146.exe' `
++  -PreviousInstallerPath 'C:\evidencia\FullPOS-Setup-1.0.6-145.exe' `
++  -IUnderstandThisInstallsFullPOS
++#>
++param(
++  [Parameter(Mandatory = $true)]
++  [string]$InstallerPath,
++  [string]$PreviousInstallerPath,
++  [string]$EvidenceDir = (Join-Path $env:TEMP 'fullpos-verify-evidence'),
++  [string]$AppPath = 'C:\Program Files\DaleVentas POS',
++  [int]$FirstStartTimeoutSeconds = 90,
++  [switch]$SkipCleanEnvironmentCheck,
++  [switch]$DryRun,
++  [switch]$IUnderstandThisInstallsFullPOS
++)
++
++$ErrorActionPreference = 'Stop'
++
++if (-not $IUnderstandThisInstallsFullPOS) {
++  throw 'Este script instala FullPOS en la maquina actual. Ejecutalo en una VM limpia y pasa -IUnderstandThisInstallsFullPOS.'
++}
++$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
++  [Security.Principal.WindowsBuiltInRole]::Administrator)
++if (-not $isAdmin) {
++  throw 'Ejecuta este script en una consola de PowerShell como Administrador.'
++}
++
++$InstallerPath = (Resolve-Path -LiteralPath $InstallerPath).Path
++if (-not (Test-Path -LiteralPath $InstallerPath)) { throw "Instalador no encontrado: $InstallerPath" }
++if ($PreviousInstallerPath) {
++  $PreviousInstallerPath = (Resolve-Path -LiteralPath $PreviousInstallerPath).Path
++}
++
++New-Item -ItemType Directory -Force -Path $EvidenceDir | Out-Null
++$logPath = Join-Path $EvidenceDir 'verify.log'
++$summaryPath = Join-Path $EvidenceDir 'summary.json'
++Remove-Item -LiteralPath $logPath, $summaryPath -Force -ErrorAction SilentlyContinue
++
++$results = [ordered]@{}
++$script:failures = @()
++
++function Write-Evidence {
++  param([string]$Message)
++  $line = '{0} {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'), $Message
++  Write-Host $line
++  Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8
++}
++
++function Set-Check {
++  param([string]$Name, [bool]$Pass, [string]$Detail = '')
++  $results[$Name] = [ordered]@{ pass = $Pass; detail = $Detail }
++  if ($Pass) { Write-Evidence "CHECK PASS $Name $Detail" }
++  else {
++    Write-Evidence "CHECK FAIL $Name $Detail"
++    $script:failures += "$Name $Detail"
++  }
++}
++
++function Get-VcRuntimeState {
++  $dlls = @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
++  $missing = @()
++  $present = @()
++  foreach ($dll in $dlls) {
++    $path = Join-Path $env:SystemRoot "System32\$dll"
++    if (Test-Path -LiteralPath $path) { $present += $dll } else { $missing += $dll }
++  }
++  $regPath = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
++  $regInstalled = $false
++  $regVersion = ''
++  if (Test-Path $regPath) {
++    $props = Get-ItemProperty $regPath
++    $regInstalled = ($props.Installed -eq 1)
++    $regVersion = [string]$props.Version
++  }
++  return [pscustomobject]@{
++    Present = $present
++    Missing = $missing
++    Ready = ($missing.Count -eq 0)
++    RegistryInstalled = $regInstalled
++    RegistryVersion = $regVersion
++  }
++}
++
++function Invoke-Setup {
++  param([string]$Path, [string]$Tag)
++
++  $innoLog = Join-Path $EvidenceDir "$Tag-inno.log"
++  $argString = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG="' + $innoLog + '"'
++  Write-Evidence "SETUP START $Tag"
++  $process = Start-Process -FilePath $Path -ArgumentList $argString -Wait -PassThru
++  Write-Evidence "SETUP EXIT $Tag code=$($process.ExitCode)"
++  return $process.ExitCode
++}
++
++function Get-AppWindowTitle {
++  param([int]$ProcessId)
++  try {
++    $p = Get-Process -Id $ProcessId -ErrorAction Stop
++    return [string]$p.MainWindowTitle
++  } catch {
++    return ''
++  }
++}
++
++function Test-FirstStart {
++  param([string]$Tag)
++
++  $exe = Join-Path $AppPath 'app\fullpos_cloud.exe'
++  if (-not (Test-Path -LiteralPath $exe)) {
++    Set-Check "first_start_$Tag" $false 'no existe fullpos_cloud.exe'
++    return
++  }
++
++  $startedAt = Get-Date
++  $process = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) -PassThru
++  Write-Evidence "APP START $Tag pid=$($process.Id)"
++
++  $title = ''
++  $deadline = (Get-Date).AddSeconds($FirstStartTimeoutSeconds)
++  while ((Get-Date) -lt $deadline) {
++    Start-Sleep -Milliseconds 500
++    if ($process.HasExited) { break }
++    $title = Get-AppWindowTitle -ProcessId $process.Id
++    if ($title) { break }
++  }
++
++  if ($process.HasExited) {
++    Set-Check "first_start_$Tag" $false "el proceso termino con codigo $($process.ExitCode)"
++  } else {
++    Set-Check "first_start_$Tag" $true "pid vivo ventana='$title'"
++    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
++  }
++
++  $dllErrors = @()
++  try {
++    $dllErrors = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $startedAt; Level = 2 } -ErrorAction SilentlyContinue |
++      Where-Object { $_.Message -match 'VCRUNTIME|vcruntime|0xc0000135|DLL_NOT_FOUND' } |
++      Select-Object -First 5 -ExpandProperty Message
++  } catch {}
++  $dllDetail = ($dllErrors -join ' | ') -replace '\s+', ' '
++  if ($dllDetail.Length -gt 200) { $dllDetail = $dllDetail.Substring(0, 200) }
++  Set-Check "no_dll_errors_$Tag" ($dllErrors.Count -eq 0) $dllDetail
++}
++
++$sentinelSpecs = @{
++  'databases\sentinel.txt'  = 'fullpos-sentinel-db'
++  'media_cache\sentinel.txt' = 'fullpos-sentinel-media'
++  'logs\sentinel.txt'       = 'fullpos-sentinel-logs'
++  'config\sentinel.txt'     = 'fullpos-sentinel-config'
++}
++
++function New-DataSentinels {
++  foreach ($relative in $sentinelSpecs.Keys) {
++    $full = Join-Path $AppPath $relative
++    $dir = Split-Path $full -Parent
++    New-Item -ItemType Directory -Force -Path $dir | Out-Null
++    Set-Content -LiteralPath $full -Value $sentinelSpecs[$relative] -Encoding UTF8
++  }
++  Write-Evidence 'SENTINELS created'
++}
++
++function Test-DataSentinels {
++  param([string]$Tag)
++
++  $missing = @()
++  foreach ($relative in $sentinelSpecs.Keys) {
++    $full = Join-Path $AppPath $relative
++    if (-not (Test-Path -LiteralPath $full)) { $missing += $relative; continue }
++    $value = (Get-Content -LiteralPath $full -Raw).Trim()
++    if ($value -ne $sentinelSpecs[$relative]) { $missing += "$relative (contenido modificado)" }
++  }
++  Set-Check "data_preserved_$Tag" ($missing.Count -eq 0) ($missing -join ', ')
++}
++
++Write-Evidence '=== FASE 0: entorno ==='
++$os = Get-CimInstance Win32_OperatingSystem
++$arch = $env:PROCESSOR_ARCHITECTURE
++Write-Evidence "OS=$($os.Caption) build=$($os.BuildNumber) arch=$arch"
++Set-Check 'os_x64' ($arch -eq 'AMD64') $arch
++
++$runtimeBefore = Get-VcRuntimeState
++$isCleanEnvironment = (-not $runtimeBefore.Ready)
++Write-Evidence "VC++ antes: ready=$($runtimeBefore.Ready) present=$($runtimeBefore.Present -join ',') reg=$($runtimeBefore.RegistryInstalled) ver=$($runtimeBefore.RegistryVersion)"
++Set-Check 'clean_environment' $isCleanEnvironment 'el entorno ya tiene Visual C++ instalado; no sirve como prueba limpia'
++if ((-not $isCleanEnvironment) -and (-not $SkipCleanEnvironmentCheck)) {
++  Write-Evidence 'ABORT: entorno no limpio.'
++  $results['overall'] = 'FAIL'
++  $results['failures'] = @('entorno no limpio')
++  $results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
++  throw 'Entorno no limpio: desinstala Microsoft Visual C++ 2015-2022 x64 y repite la prueba, o usa una VM nueva.'
++}
++if ((-not $isCleanEnvironment) -and $SkipCleanEnvironmentCheck) {
++  Write-Evidence 'AVISO: entorno no limpio; se continua por -SkipCleanEnvironmentCheck (solo valido para probar actualizacion/reinstalacion).'
++}
++
++$installerHash = (Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash
++Write-Evidence "INSTALLER path=$InstallerPath sha256=$installerHash size=$((Get-Item $InstallerPath).Length)"
++$results['installer'] = [ordered]@{ path = $InstallerPath; sha256 = $installerHash }
++
++if ($DryRun) {
++  Write-Evidence 'DRY RUN: no se instala nada.'
++  $results['overall'] = 'DRY_RUN'
++  $results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
++  Write-Host 'Dry run completado: entorno y paquete validados, sin instalar.'
++  exit 0
++}
++
++if ($PreviousInstallerPath) {
++  Write-Evidence '=== FASE 1: version anterior (documenta el fallo) ==='
++  $code = Invoke-Setup -Path $PreviousInstallerPath -Tag 'previous'
++  Set-Check 'previous_install_exit0' ($code -eq 0) "code=$code"
++  Test-FirstStart -Tag 'previous'
++  New-DataSentinels
++}
++
++Write-Evidence '=== FASE 2: instalar/actualizar con el instalador nuevo ==='
++$newCode = Invoke-Setup -Path $InstallerPath -Tag 'new'
++Set-Check 'new_install_exit0' ($newCode -eq 0) "code=$newCode"
++
++Write-Evidence '=== FASE 3: runtime Visual C++ ==='
++$runtimeAfter = Get-VcRuntimeState
++Write-Evidence "VC++ despues: ready=$($runtimeAfter.Ready) present=$($runtimeAfter.Present -join ',') reg=$($runtimeAfter.RegistryInstalled) ver=$($runtimeAfter.RegistryVersion)"
++Set-Check 'vcruntime_ready_after_install' $runtimeAfter.Ready ($runtimeAfter.Missing -join ',')
++Set-Check 'vcruntime_registry_after_install' $runtimeAfter.RegistryInstalled $runtimeAfter.RegistryVersion
++
++Write-Evidence '=== FASE 4: payload instalado ==='
++$payloadChecks = [ordered]@{
++  'app\fullpos_cloud.exe'      = $true
++  'updater\FullposUpdater.exe' = $true
++  'unins000.exe'               = $true
++}
++foreach ($relative in $payloadChecks.Keys) {
++  $full = Join-Path $AppPath $relative
++  $exists = Test-Path -LiteralPath $full
++  $checkName = 'payload_' + ($relative -replace '\\', '_' -replace '\.', '_')
++  Set-Check $checkName $exists $relative
++}
++
++Write-Evidence '=== FASE 5: centinelas de datos ==='
++if (-not $PreviousInstallerPath) { New-DataSentinels }
++Test-DataSentinels -Tag 'after_upgrade'
++
++Write-Evidence '=== FASE 6: primer inicio ==='
++Test-FirstStart -Tag 'new'
++
++Write-Evidence '=== FASE 7: reinstalacion sobre instalacion existente ==='
++$reinstallCode = Invoke-Setup -Path $InstallerPath -Tag 'reinstall'
++Set-Check 'reinstall_exit0' ($reinstallCode -eq 0) "code=$reinstallCode"
++Test-DataSentinels -Tag 'after_reinstall'
++Test-FirstStart -Tag 'reinstall'
++
++Write-Evidence '=== FASE 8: updater verify-only ==='
++$updater = Join-Path $AppPath 'updater\FullposUpdater.exe'
++if (Test-Path -LiteralPath $updater) {
++  $root = Join-Path $env:TEMP ('fullpos-updater-verify-' + [guid]::NewGuid())
++  New-Item -ItemType Directory -Force -Path $root | Out-Null
++  try {
++    $package = Join-Path $root 'setup.exe'
++    Copy-Item -LiteralPath $InstallerPath -Destination $package -Force
++    $packageHash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
++    $output = & $updater --verify-only --package $package --update-root $root --expected-sha256 $packageHash --allow-unsigned 2>&1
++    $code = $LASTEXITCODE
++    Write-Evidence "UPDATER verify-only code=$code output=$($output -join ' ')"
++    Set-Check 'updater_verify_only' ($code -eq 0) "code=$code"
++  } finally {
++    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
++  }
++} else {
++  Set-Check 'updater_verify_only' $false 'no se encontro FullposUpdater.exe'
++}
++
++Write-Evidence '=== RESUMEN ==='
++$failed = ($script:failures.Count -gt 0)
++$overall = if ($failed) { 'FAIL' } else { 'PASS' }
++$results['overall'] = $overall
++$results['failures'] = $script:failures
++$results | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
++
++Write-Evidence "RESULT=$overall"
++if ($failed) { Write-Evidence ("FAILURES=" + ($script:failures -join ' | ')) }
++Write-Evidence "EVIDENCIA=$EvidenceDir"
++Write-Host ''
++Write-Host "Resultado: $overall"
++Write-Host "Envia esta carpeta como evidencia: $EvidenceDir"
++if ($failed) { exit 1 }
++exit 0
+
