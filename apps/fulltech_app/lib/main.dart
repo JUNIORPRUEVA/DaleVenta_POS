@@ -25,7 +25,6 @@ import 'core/loading/web_startup_cover.dart';
 import 'core/auth/app_bootstrap_status.dart';
 import 'core/auth/app_role.dart';
 import 'core/auth/auth_provider.dart';
-import 'core/auth/auth_session_events.dart';
 import 'core/routing/routes.dart';
 import 'core/auth/session_handoff_bootstrap.dart';
 import 'core/company/company_settings_repository.dart';
@@ -48,7 +47,6 @@ import 'core/startup/app_startup_controller.dart';
 import 'core/startup/app_storage_scope_guard.dart';
 import 'core/startup/initial_release_check.dart';
 import 'core/app_update/update_guard_overlay.dart';
-import 'core/utils/safe_url_launcher.dart';
 import 'core/widgets/fulltech_global_background.dart';
 import 'features/contabilidad/contabilidad_init.dart';
 
@@ -339,19 +337,12 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     if (!mounted) return false;
     final authState = ref.read(authStateProvider);
     if (!authState.isAuthenticated) return false;
-    final licenseRepository = ref.read(licenseRepositoryProvider);
-    final authSessionEvents = ref.read(authSessionEventsProvider);
     try {
-      final license = await licenseRepository.getLicense();
-      if (!mounted) return false;
-      ref.invalidate(licenseStatusProvider);
-      if (!license.isUsable) {
-        authSessionEvents.requestUnauthorizedLogout(reason: 'license_expired');
-      }
-      return true;
+      await ref.read(refreshLicenseProvider)();
+      return mounted;
     } catch (_) {
-      // 401/403 responses are handled by AuthInterceptor. Temporary network
-      // failures should not log out an otherwise valid user.
+      // LicenseExpiryGate renders the server's restricted/blocked state.
+      // Network failures and commercial expiry must not revoke the session.
       return false;
     }
   }
@@ -403,22 +394,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   }
 
   void _handleLicenseRealtimeMessage(LicenseRealtimeMessage message) {
-    ref.invalidate(licenseStatusProvider);
+    unawaited(_checkLicenseNow());
     if (message.type == 'license.company_name_updated' ||
         message.license.containsKey('companyName')) {
       ref.invalidate(companySettingsProvider);
     }
-    final status = (message.license['status'] ?? '').toString().toUpperCase();
-    final blockedEvent =
-        message.type == 'license.blocked' ||
-        message.type == 'license.deleted' ||
-        status == 'BLOCKED' ||
-        status == 'EXPIRED';
-    if (blockedEvent) {
-      ref
-          .read(authSessionEventsProvider)
-          .requestUnauthorizedLogout(reason: 'license_expired');
-    }
+    // Refresh from the authenticated endpoint: realtime payloads are signals,
+    // never authority to revoke identity or grant commercial access.
   }
 
   @override
@@ -485,13 +467,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
                 ),
               const AppLoadingOverlay(),
               const UpdateGuardOverlay(),
-              const LicensePurchaseOverlay(),
-              // ÚLTIMO a propósito: el aviso compacto de errores recuperables se
-              // pinta encima de los overlays de bloqueo (`UpdateGuardOverlay`,
-              // `LicensePurchaseOverlay`), que cubren la pantalla con un velo
-              // semitransparente. Debajo de ellos el aviso quedaba ilegible
-              // (verificado en Windows). Sigue siendo una tarjeta de esquina: no
-              // captura clics fuera de su caja ni bloquea el modal.
+              // Keep recoverable error notices above the update guard.
               ListenableBuilder(
                 listenable: router.routeInformationProvider,
                 builder: (context, _) => AppErrorOverlay(
@@ -504,193 +480,6 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
           ),
         );
       },
-    );
-  }
-}
-
-class LicensePurchaseOverlay extends ConsumerWidget {
-  const LicensePurchaseOverlay({super.key});
-
-  static const _phone = '18295319442';
-
-  Uri get _whatsAppUri => Uri.https('wa.me', '/$_phone', {
-    'text':
-        'Hola, mi plan demo de FullPOS Cloud vencio y quiero comprar o renovar el programa.',
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final events = ref.watch(authSessionEventsProvider);
-    if (!events.isLicenseLogout) return const SizedBox.shrink();
-
-    final size = MediaQuery.sizeOf(context);
-    final compact = size.width < 680;
-
-    return Material(
-      color: const Color(0xEAF3F7FB),
-      child: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: EdgeInsets.all(compact ? 18 : 28),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Container(
-                padding: EdgeInsets.all(compact ? 22 : 30),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: const Color(0xFFD9E4F2)),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x260B2744),
-                      blurRadius: 34,
-                      offset: Offset(0, 18),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEAF1FF),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: const Icon(
-                            Icons.workspace_premium_rounded,
-                            color: Color(0xFF1957E6),
-                            size: 28,
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        const Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Plan demo finalizado',
-                                style: TextStyle(
-                                  color: Color(0xFF0D1B2A),
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                              SizedBox(height: 3),
-                              Text(
-                                'Tu prueba de 7 dias ya vencio.',
-                                style: TextStyle(
-                                  color: Color(0xFF5E7187),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 22),
-                    const Text(
-                      'Para continuar usando FullPOS Cloud necesitas comprar o renovar tu licencia. El plan demo incluye 2 usuarios y 100 productos durante 7 dias.',
-                      style: TextStyle(
-                        color: Color(0xFF31465C),
-                        fontSize: 15,
-                        height: 1.45,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: 0,
-                      ),
-                    ),
-                    const SizedBox(height: 18),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF6FAFF),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFD9E7FB)),
-                      ),
-                      child: const Row(
-                        children: [
-                          Icon(
-                            Icons.call_rounded,
-                            color: Color(0xFF1957E6),
-                            size: 20,
-                          ),
-                          SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              'Compra directa por WhatsApp: 829-531-9442',
-                              style: TextStyle(
-                                color: Color(0xFF183548),
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 22),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.icon(
-                            onPressed: () => safeOpenWhatsApp(
-                              context,
-                              _whatsAppUri,
-                              copiedMessage:
-                                  'No se pudo abrir WhatsApp. Numero copiado.',
-                            ),
-                            icon: const Icon(Icons.chat_rounded),
-                            label: const Text('Comprar por WhatsApp'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF1957E6),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 15),
-                              textStyle: const TextStyle(
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        // SIN `tooltip:` a propósito.
-                        //
-                        // Este overlay vive en el `Stack` del `builder` de
-                        // MaterialApp, POR ENCIMA del Navigator: no existe
-                        // ningún `Overlay` ancestro. `Tooltip`/`RawTooltip`
-                        // exige uno y lanzaba `No Overlay widget found` en cada
-                        // reconstrucción, que el manejador global convertía en
-                        // «No pudimos completar la operación». La accesibilidad
-                        // se conserva con `Icon.semanticLabel`, que no necesita
-                        // Overlay.
-                        IconButton.outlined(
-                          onPressed: () => ref
-                              .read(authSessionEventsProvider)
-                              .dismissReason(),
-                          icon: const Icon(
-                            Icons.close_rounded,
-                            semanticLabel: 'Cerrar aviso',
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

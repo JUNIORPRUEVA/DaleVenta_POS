@@ -87,59 +87,61 @@ Dio _dioResponding({
 
 void main() {
   group('AuthInterceptor: no escalar logout sin credenciales', () {
-    test(
-      '401 de un request sin token NO pide logout ni borra tokens '
-      '(corta el bucle de /settings del UAT)',
-      () async {
-        final storage = _FakeTokenStorage();
-        final events = AuthSessionEvents();
-        final dio = _dioResponding(
-          status: 401,
-          body: {'message': 'Unauthorized'},
-          storage: storage,
-          events: events,
-        );
+    test('401 de un request sin token NO pide logout ni borra tokens '
+        '(corta el bucle de /settings del UAT)', () async {
+      final storage = _FakeTokenStorage();
+      final events = AuthSessionEvents();
+      final dio = _dioResponding(
+        status: 401,
+        body: {'message': 'Unauthorized'},
+        storage: storage,
+        events: events,
+      );
 
-        await expectLater(
-          dio.get<dynamic>('/settings'),
-          throwsA(isA<DioException>()),
-        );
+      await expectLater(
+        dio.get<dynamic>('/settings'),
+        throwsA(isA<DioException>()),
+      );
 
-        expect(events.unauthorizedLogoutRequested, isFalse);
-        expect(storage.clearCalls, 0);
-      },
-    );
+      expect(events.unauthorizedLogoutRequested, isFalse);
+      expect(storage.clearCalls, 0);
+    });
 
-    test(
-      '403 de licencia sin token tampoco pide logout',
-      () async {
-        final storage = _FakeTokenStorage();
-        final events = AuthSessionEvents();
-        final dio = _dioResponding(
-          status: 403,
-          body: {'errorCode': 'LICENSE_BLOCKED', 'message': 'Licencia bloqueada'},
-          storage: storage,
-          events: events,
-        );
+    test('403 de licencia sin token tampoco pide logout', () async {
+      final storage = _FakeTokenStorage();
+      final events = AuthSessionEvents();
+      final dio = _dioResponding(
+        status: 403,
+        body: {'errorCode': 'LICENSE_BLOCKED', 'message': 'Licencia bloqueada'},
+        storage: storage,
+        events: events,
+      );
 
-        await expectLater(
-          dio.get<dynamic>('/settings'),
-          throwsA(isA<DioException>()),
-        );
+      await expectLater(
+        dio.get<dynamic>('/settings'),
+        throwsA(isA<DioException>()),
+      );
 
-        expect(events.unauthorizedLogoutRequested, isFalse);
-        expect(storage.clearCalls, 0);
-      },
-    );
+      expect(events.unauthorizedLogoutRequested, isFalse);
+      expect(storage.clearCalls, 0);
+    });
 
     test(
-      '403 de licencia CON token sí pide logout (comportamiento preservado)',
+      '403 de licencia CON token actualiza acceso sin cerrar la sesión',
       () async {
         final storage = _FakeTokenStorage(accessToken: 'token-de-prueba');
         final events = AuthSessionEvents();
+        var licenseRefreshes = 0;
+        final subscription = events.licenseAccessChanges.listen(
+          (_) => licenseRefreshes++,
+        );
+        addTearDown(subscription.cancel);
         final dio = _dioResponding(
           status: 403,
-          body: {'errorCode': 'LICENSE_BLOCKED', 'message': 'Licencia bloqueada'},
+          body: {
+            'errorCode': 'LICENSE_BLOCKED',
+            'message': 'Licencia bloqueada',
+          },
           storage: storage,
           events: events,
         );
@@ -149,10 +151,112 @@ void main() {
           throwsA(isA<DioException>()),
         );
 
-        expect(events.unauthorizedLogoutRequested, isTrue);
-        expect(events.isLicenseLogout, isTrue);
+        await pumpEventQueue();
+        expect(events.unauthorizedLogoutRequested, isFalse);
+        expect(licenseRefreshes, 1);
+        expect(storage.accessToken, 'token-de-prueba');
+        expect(storage.clearCalls, 0);
       },
     );
+  });
+
+  for (final field in ['code', 'errorCode']) {
+    for (final code in [
+      'LICENSE_EXPIRED',
+      'LICENSE_INACTIVE',
+      'LICENSE_RESTRICTED',
+      'LICENSE_SUSPENDED',
+      'LICENSE_PRODUCT_LIMIT_REACHED',
+      'LICENSE_USER_LIMIT_REACHED',
+    ]) {
+      test('$field=$code conserva token y no reenvía la venta', () async {
+        final storage = _FakeTokenStorage(accessToken: 'token-de-prueba');
+        final events = AuthSessionEvents();
+        addTearDown(events.dispose);
+        var changes = 0, requests = 0;
+        final subscription = events.licenseAccessChanges.listen(
+          (_) => changes++,
+        );
+        addTearDown(subscription.cancel);
+        final dio = _dioResponding(
+          status: 403,
+          body: {field: code},
+          storage: storage,
+          events: events,
+        );
+        dio.interceptors.add(
+          InterceptorsWrapper(
+            onRequest: (options, handler) {
+              requests++;
+              handler.next(options);
+            },
+          ),
+        );
+        await expectLater(
+          dio.post<dynamic>('/sales'),
+          throwsA(isA<DioException>()),
+        );
+        await pumpEventQueue();
+        expect(changes, 1);
+        expect(events.unauthorizedLogoutRequested, isFalse);
+        expect(storage.accessToken, 'token-de-prueba');
+        expect(storage.clearCalls, 0);
+        expect(requests, 1);
+      });
+    }
+  }
+
+  test('un error en /license no crea un bucle de consultas', () async {
+    final events = AuthSessionEvents();
+    addTearDown(events.dispose);
+    var changes = 0;
+    final subscription = events.licenseAccessChanges.listen((_) => changes++);
+    addTearDown(subscription.cancel);
+    final dio = _dioResponding(
+      status: 401,
+      body: {'errorCode': 'LICENSE_EXPIRED'},
+      storage: _FakeTokenStorage(accessToken: 'token-de-prueba'),
+      events: events,
+    );
+    await expectLater(
+      dio.get<dynamic>('/license'),
+      throwsA(isA<DioException>()),
+    );
+    await pumpEventQueue();
+    expect(changes, 0);
+    expect(events.unauthorizedLogoutRequested, isFalse);
+  });
+
+  test(
+    'un 401 de identidad sin refresh válido sigue solicitando logout',
+    () async {
+      final events = AuthSessionEvents();
+      addTearDown(events.dispose);
+      final dio = _dioResponding(
+        status: 401,
+        body: {'message': 'Unauthorized'},
+        storage: _FakeTokenStorage(accessToken: 'token-de-prueba'),
+        events: events,
+      );
+      await expectLater(
+        dio.get<dynamic>('/settings'),
+        throwsA(isA<DioException>()),
+      );
+      expect(events.unauthorizedLogoutRequested, isTrue);
+    },
+  );
+
+  test('el evento heredado solo solicita actualizar licencia', () async {
+    final events = AuthSessionEvents();
+    addTearDown(events.dispose);
+    var changes = 0;
+    final subscription = events.licenseAccessChanges.listen((_) => changes++);
+    addTearDown(subscription.cancel);
+    events.requestUnauthorizedLogout(reason: 'license_expired');
+    await pumpEventQueue();
+    expect(changes, 1);
+    expect(events.unauthorizedLogoutRequested, isFalse);
+    expect(events.isLicenseLogout, isFalse);
   });
 
   group('AuthController: logout por sesión inválida sin churn de estado', () {
@@ -176,9 +280,7 @@ void main() {
         );
         addTearDown(subscription.close);
 
-        container
-            .read(authSessionEventsProvider)
-            .requestUnauthorizedLogout(reason: 'license_expired');
+        container.read(authSessionEventsProvider).requestUnauthorizedLogout();
 
         await pumpEventQueue();
 

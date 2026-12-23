@@ -745,7 +745,7 @@ void main() {
     expect(find.text('Banco Popular'), findsOneWidget);
 
     // El historial de pagos se abre desde el appbar.
-    await tester.tap(find.text('Historial de transferencia'));
+    await tester.tap(find.byTooltip('Historial de transferencia'));
     await tester.pumpAndSettle();
     expect(find.text('Tus ordenes'), findsOneWidget);
 

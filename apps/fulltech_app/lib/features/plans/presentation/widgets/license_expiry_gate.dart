@@ -53,8 +53,7 @@ class LicenseExpiryGate extends ConsumerWidget {
 
     final scenario = ref.watch(licenseDemoScenarioProvider);
     final license = ref.watch(licenseStatusProvider).valueOrNull;
-    final level = (license?.access?.level ?? '').toUpperCase();
-    final blocked = level == 'BLOCKED';
+    final blocked = license?.isLicenseBlocked ?? false;
     final trialEnded = license?.isTrialExpired ?? false;
     final expired = license?.isLicenseExpired ?? false;
     // Solo la demostracion puede apartar el cuadro para recorrer la app.
@@ -124,7 +123,7 @@ class LicenseExpiryGate extends ConsumerWidget {
             child: LicenseExpiredScreen(
               companyName: _company(license),
               planName: _planName(license),
-              expiredAt: periodEnd ?? DateTime.now(),
+              expiredAt: periodEnd,
               daysExpired: daysLeft != null && daysLeft < 0 ? -daysLeft : null,
               amount: renewal?.amount,
               currency: renewal?.currency ?? 'DOP',

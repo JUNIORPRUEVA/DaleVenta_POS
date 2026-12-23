@@ -5,8 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../api/api_routes.dart';
 import '../auth/auth_repository.dart';
+import '../auth/auth_session_events.dart';
 import '../errors/api_exception.dart';
 import 'license_demo_state.dart';
+import 'renewal_session.dart';
 
 final licenseRepositoryProvider = Provider<LicenseRepository>((ref) {
   return LicenseRepository(ref.watch(dioProvider));
@@ -31,11 +33,33 @@ final effectiveLicenseFeaturesProvider = FutureProvider.autoDispose
 /// las pantallas sin tocar datos ni licencias de nadie. En release el escenario
 /// es siempre `off`, asi que esto no puede saltarse ninguna restriccion.
 final licenseStatusProvider = FutureProvider<LicenseStatusModel>((ref) async {
+  bindRenewalSession(ref, () => ref.state = const AsyncLoading());
+  final subscription = ref
+      .read(authSessionEventsProvider)
+      .licenseAccessChanges
+      .listen((_) {
+        if (!ref.state.isLoading) ref.invalidateSelf();
+      });
+  ref.onDispose(() => unawaited(subscription.cancel()));
   final demo = ref.watch(licenseDemoScenarioProvider);
   if (demo.isOn) {
     return LicenseStatusModel.fromJson(demoLicenseJson(demo));
   }
   return ref.watch(licenseRepositoryProvider).getLicense();
+});
+
+/// Polling and realtime signals join an existing request instead of discarding
+/// its successful response on slow connections. Explicit post-payment
+/// invalidations still request a fresh server snapshot.
+final refreshLicenseProvider = Provider<Future<LicenseStatusModel> Function()>((
+  ref,
+) {
+  return () {
+    if (!ref.read(licenseStatusProvider).isLoading) {
+      ref.invalidate(licenseStatusProvider);
+    }
+    return ref.read(licenseStatusProvider.future);
+  };
 });
 
 class LicenseRepository {
@@ -278,6 +302,13 @@ class LicenseStatusModel {
   /// servidor con la misma politica que usa el guard.
   final LicenseAccessInfo? access;
 
+  /// Administrative suspension also supports snapshots from older APIs.
+  bool get isLicenseBlocked {
+    final level = access?.level;
+    if (level != null && level.isNotEmpty) return level == 'BLOCKED';
+    return {'BLOCKED', 'SUSPENDED'}.contains(status.toUpperCase());
+  }
+
   /// La licencia vencio y el cliente tiene que renovar para volver a trabajar.
   ///
   /// Manda el nivel que calcula el servidor (`access`). Si una version
@@ -288,6 +319,7 @@ class LicenseStatusModel {
     final level = access?.level;
     if (level != null && level.isNotEmpty) return level == 'RESTRICTED';
     if (!isUsable && status.toUpperCase() != 'BLOCKED') {
+      if (status.toUpperCase() == 'EXPIRED') return true;
       final end = licenseExpiresAt ?? trialEndsAt;
       return end != null && end.isBefore(DateTime.now());
     }

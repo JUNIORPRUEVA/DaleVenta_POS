@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/api/api_routes.dart';
 import '../../../core/auth/auth_repository.dart';
 import '../../../core/errors/api_exception.dart';
+import '../../../core/license/renewal_session.dart';
 
 /// Planes, acceso y ordenes de pago.
 ///
@@ -38,16 +39,19 @@ final planUpgradeRequesterProvider = Provider<PlanUpgradeRequester>((ref) {
 final planUpgradeOpenProvider = FutureProvider<PlanUpgradeRequest?>((
   ref,
 ) async {
+  bindRenewalSession(ref, () => ref.state = const AsyncLoading());
   return ref.watch(plansRepositoryProvider).fetchOpenPlanUpgrade();
 });
 
 final paymentInstructionsProvider = FutureProvider<PaymentInstructions>((
   ref,
 ) async {
+  bindRenewalSession(ref, () => ref.state = const AsyncLoading());
   return ref.watch(plansRepositoryProvider).fetchPaymentInstructions();
 });
 
 final licenseOrdersProvider = FutureProvider<List<LicenseOrder>>((ref) async {
+  bindRenewalSession(ref, () => ref.state = const AsyncLoading());
   return ref.watch(plansRepositoryProvider).fetchOrders();
 });
 
@@ -59,6 +63,7 @@ final orderQuoteProvider =
       ref,
       params,
     ) async {
+      bindRenewalSession(ref, () => ref.state = const AsyncLoading());
       return ref
           .watch(plansRepositoryProvider)
           .fetchQuote(planCode: params.planCode, months: params.months);
