@@ -51,7 +51,9 @@ Future<String> ticket({
     ),
   );
   if (artifact != null) {
-    await File('../../.uat/credit-ticket/$artifact.pdf').writeAsBytes(bytes);
+    final output = File('../../.uat/credit-ticket/$artifact.pdf');
+    await output.parent.create(recursive: true);
+    await output.writeAsBytes(bytes);
   }
   final document = pdf.PdfDocument(inputBytes: bytes);
   try {

@@ -116,3 +116,13 @@ PASS.
 Logs finales: `.uat/license-closure-regression.log`, `.uat/license-closure-analyze.log`, `.uat/license-closure-focused.log`, `.uat/license-closure-build.log`. Revisión final de diff: solo continuidad de licencia/renovación, tratamiento de datos bancarios, adaptación del historial estrecho y regresiones relacionadas. Los cambios anteriores de otros turnos permanecen intactos.
 
 Los tres defectos reproducidos quedan cerrados en el código local. No se promete ausencia absoluta de fallos externos: red, configuración bancaria real y la instalación distribuida requieren su aceptación posterior. No hubo commit, push, merge, modificación de licencias, envío de comprobantes reales, cobros ni despliegue. El siguiente paso es revisión e integración antes de distribuir nuevas aplicaciones y PWA.
+
+## Integración: preparación de artefactos de prueba
+
+El propietario autorizó la integración a `production-main`. El PR #77 publicó el commit `231a48217375b99e309d9c8e2002f9af8dc9a54c`. CI aprobó backend, actualizador Windows, sitio público y secretos, pero Flutter completo terminó con 3418 pruebas aprobadas, 2 fallidas y 22 omitidas. Ambas fallidas pertenecen a `test/core/printing/thermal_80_minimal_totals_test.dart`: intentan escribir un PDF en `../../.uat/credit-ticket` sin crear antes la carpeta.
+
+Se comprobó que el archivo tiene exactamente el mismo blob en el candidato y en `origin/production-main`: `bd1a456fc51068a7802cbbe83d5038921980d0f2`. No lo cambió el arreglo de licencias. La ejecución local con la carpeta ausente reprodujo los mismos dos `PathNotFoundException`; las otras diez pruebas de ese archivo aprobaron.
+
+La corrección de integración prepara `output.parent` con `create(recursive: true)` antes de escribir el PDF. Es exclusivamente infraestructura de esa prueba: se conservan las doce pruebas, todas sus aserciones y el código productivo de impresión. No se crean carpetas ni documentos en producción. Se vuelve a validar el PR antes de integrar; el primer resultado rojo no se omite ni se trata como aprobado.
+
+Validación local del ajuste: `flutter test --no-pub test/core/printing/thermal_80_minimal_totals_test.dart test/core/license/license_renewal_continuity_test.dart --reporter expanded` aprobó las 20 pruebas (12 de impresión y 8 de continuidad). El log está en `.uat/license-integration-fixture.log`.
