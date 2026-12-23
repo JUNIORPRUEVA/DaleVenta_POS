@@ -9,6 +9,7 @@ import '../../../../core/license/license_repository.dart';
 import '../../../../core/errors/api_exception.dart';
 import '../../../../core/routing/routes.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/safe_url_launcher.dart';
 import '../../data/plans_repository.dart';
 import '../plans_shell.dart';
 import '../widgets/plan_ui.dart';
@@ -157,7 +158,8 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen>
     final license = licenseAsync.valueOrNull;
     final ordersAsync = ref.watch(licenseOrdersProvider);
     final orders = ordersAsync.valueOrNull ?? const <LicenseOrder>[];
-    final instructions = ref.watch(paymentInstructionsProvider).valueOrNull;
+    final instructionsAsync = ref.watch(paymentInstructionsProvider);
+    final instructions = instructionsAsync.valueOrNull;
     final planCode = _targetPlanCode(license);
     final wide = MediaQuery.sizeOf(context).width >= 980;
 
@@ -267,20 +269,25 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen>
       child: PlansShell(
         section: PlansSection.pago,
         actions: [
-          TextButton.icon(
-            onPressed: () => context.push(Routes.planesHistorial),
-            icon: const Icon(Icons.receipt_long_outlined, size: 18),
-            label: const Text('Historial de transferencia'),
-            style: TextButton.styleFrom(
-              foregroundColor: MediaQuery.sizeOf(context).width < 900
-                  ? Colors.white
-                  : AppColors.textSecondary,
-              textStyle: const TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
+          if (MediaQuery.sizeOf(context).width < 900)
+            IconButton(
+              tooltip: 'Historial de transferencia',
+              onPressed: () => context.push(Routes.planesHistorial),
+              icon: const Icon(Icons.receipt_long_outlined),
+            )
+          else
+            TextButton.icon(
+              onPressed: () => context.push(Routes.planesHistorial),
+              icon: const Icon(Icons.receipt_long_outlined, size: 18),
+              label: const Text('Historial de transferencia'),
+              style: TextButton.styleFrom(
+                foregroundColor: AppColors.textSecondary,
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-          ),
         ],
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -402,11 +409,44 @@ class _PaymentScreenState extends ConsumerState<PaymentScreen>
                 ),
               if (!covered) ...[
                 const SizedBox(height: 12),
-                _BancoCard(
-                  instructions: instructions,
-                  order: orderMatches ? openOrder : null,
-                  evidenceName: _evidenceName,
-                ),
+                if (instructionsAsync.isLoading)
+                  const LoadingBlock(height: 120)
+                else if (instructionsAsync.hasError)
+                  ErrorBlock(
+                    message:
+                        'No se pudieron cargar los datos bancarios. '
+                        'Intenta nuevamente antes de transferir.',
+                    onRetry: () => ref.invalidate(paymentInstructionsProvider),
+                  )
+                else if (instructions?.configured != true ||
+                    (instructions?.accountNumber ?? '').trim().isEmpty)
+                  PlansPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'La cuenta bancaria para transferencias no está configurada. '
+                          'Contacta a soporte antes de realizar el pago.',
+                        ),
+                        SquareButton(
+                          label: 'Contactar soporte',
+                          onPressed: () => safeOpenUrl(
+                            context,
+                            Uri.https('wa.me', '/18295319442', {
+                              'text': 'Necesito ayuda con los datos bancarios para renovar FullPOS Cloud.',
+                            }),
+                            copiedMessage: 'Número de soporte copiado.',
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  _BancoCard(
+                    instructions: instructions,
+                    order: orderMatches ? openOrder : null,
+                    evidenceName: _evidenceName,
+                  ),
               ],
               const SizedBox(height: 12),
               _PaymentActions(

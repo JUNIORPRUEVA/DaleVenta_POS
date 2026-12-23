@@ -14,9 +14,7 @@ class _FakePos extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Scaffold(
-      body: Center(child: Text('Punto de venta')),
-    );
+    return const Scaffold(body: Center(child: Text('Punto de venta')));
   }
 }
 
@@ -145,35 +143,66 @@ Widget _app({required LicenseStatusModel license}) {
     routes: [
       GoRoute(
         path: '/trabajo',
-        builder: (context, state) =>
-            LicenseExpiryGate(child: const _FakePos()),
+        builder: (context, state) => LicenseExpiryGate(child: const _FakePos()),
       ),
       // Los mismos destinos que usa el cuadro, sin construir la pantalla real:
       // lo que se comprueba aqui es **a donde** lleva cada boton.
       GoRoute(
         path: Routes.planesPago,
-        builder: (context, state) =>
-            Text('PAGO ${state.uri}'),
+        builder: (context, state) => Text('PAGO ${state.uri}'),
       ),
       GoRoute(
         path: Routes.planesCatalogo,
-        builder: (context, state) =>
-            Text('CATALOGO ${state.uri}'),
+        builder: (context, state) => Text('CATALOGO ${state.uri}'),
       ),
     ],
   );
 
   return ProviderScope(
-    overrides: [
-      licenseStatusProvider.overrideWith((ref) async => license),
-    ],
+    overrides: [licenseStatusProvider.overrideWith((ref) async => license)],
     child: MaterialApp.router(routerConfig: router),
   );
 }
 
 void main() {
-  testWidgets('con la licencia vencida el cuadro se pinta encima del POS',
-      (tester) async {
+  testWidgets('una licencia BLOCKED de una API anterior no deja libre el POS', (
+    tester,
+  ) async {
+    final license = LicenseStatusModel.fromJson({
+      'companyId': 'company-1',
+      'companyName': 'Empresa de prueba',
+      'status': 'BLOCKED',
+      'isUsable': false,
+      'blockReason': 'Revisión administrativa',
+    });
+    await tester.pumpWidget(_app(license: license));
+    await tester.pumpAndSettle();
+    expect(find.text('CUENTA SUSPENDIDA'), findsOneWidget);
+    expect(find.text('HABLAR CON SOPORTE'), findsOneWidget);
+    expect(find.text('REALIZAR PAGO'), findsNothing);
+  });
+
+  testWidgets(
+    'EXPIRED sin access ni fecha muestra vencimiento sin inventar una fecha',
+    (tester) async {
+      final license = LicenseStatusModel.fromJson({
+        'companyId': 'company-1',
+        'companyName': 'Empresa de prueba',
+        'planCode': 'pro',
+        'status': 'EXPIRED',
+        'isUsable': false,
+      });
+      await tester.pumpWidget(_app(license: license));
+      await tester.pumpAndSettle();
+      expect(find.text('Tu plan Pro venció'), findsOneWidget);
+      expect(find.text('Fecha de vencimiento no disponible'), findsOneWidget);
+      expect(find.text('REALIZAR PAGO'), findsOneWidget);
+    },
+  );
+
+  testWidgets('con la licencia vencida el cuadro se pinta encima del POS', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _expired()));
     await tester.pumpAndSettle();
 
@@ -188,8 +217,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('con la licencia al dia no se tapa el punto de venta',
-      (tester) async {
+  testWidgets('con la licencia al dia no se tapa el punto de venta', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _active()));
     await tester.pumpAndSettle();
 
@@ -197,8 +227,9 @@ void main() {
     expect(find.text('Punto de venta'), findsOneWidget);
   });
 
-  testWidgets('REALIZAR PAGO abre la pantalla de transferencia en modo pago',
-      (tester) async {
+  testWidgets('REALIZAR PAGO abre la pantalla de transferencia en modo pago', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _expired()));
     await tester.pumpAndSettle();
 
@@ -208,8 +239,9 @@ void main() {
     expect(find.text('PAGO /planes/pago?paso=pagar'), findsOneWidget);
   });
 
-  testWidgets('MEJORAR MI PLAN abre el catalogo de planes superiores',
-      (tester) async {
+  testWidgets('MEJORAR MI PLAN abre el catalogo de planes superiores', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _expired()));
     await tester.pumpAndSettle();
 
@@ -240,8 +272,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('con la cuenta suspendida se pinta el aviso de suspension',
-      (tester) async {
+  testWidgets('con la cuenta suspendida se pinta el aviso de suspension', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _blocked()));
     await tester.pumpAndSettle();
 
@@ -259,26 +292,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('un comprobante en revision se ve y no se pide otra vez',
-      (tester) async {
+  testWidgets('un comprobante en revision se ve y no se pide otra vez', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       _app(license: _expired(evidenceReference: 'FP-2026-000777')),
     );
     await tester.pumpAndSettle();
 
     expect(find.text('Comprobante en revisión'), findsOneWidget);
-    expect(
-      find.textContaining('Ref. FP-2026-000777'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('Ref. FP-2026-000777'), findsOneWidget);
     expect(
       find.textContaining('No hace falta subirlo otra vez'),
       findsOneWidget,
     );
   });
 
-  testWidgets('con la demo terminada se ofrece elegir plan, no pagar un plan',
-      (tester) async {
+  testWidgets('con la demo terminada se ofrece elegir plan, no pagar un plan', (
+    tester,
+  ) async {
     await tester.pumpWidget(_app(license: _trialEnded()));
     await tester.pumpAndSettle();
 
@@ -311,8 +343,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('sin fecha ni importe del servidor no se inventa una cifra',
-      (tester) async {
+  testWidgets('sin fecha ni importe del servidor no se inventa una cifra', (
+    tester,
+  ) async {
     final sinDatos = LicenseStatusModel(
       companyId: 'company-1',
       companyName: 'Comercial Demo SRL',
@@ -334,8 +367,9 @@ void main() {
     expect(find.text('Importe pendiente del plan actual'), findsOneWidget);
   });
 
-  testWidgets('el cuadro no deja operar el punto de venta de detras',
-      (tester) async {
+  testWidgets('el cuadro no deja operar el punto de venta de detras', (
+    tester,
+  ) async {
     var cobros = 0;
     final router = GoRouter(
       initialLocation: '/trabajo',

@@ -27,7 +27,7 @@ class LicenseExpiredScreen extends StatelessWidget {
 
   final String companyName;
   final String planName;
-  final DateTime expiredAt;
+  final DateTime? expiredAt;
 
   /// Importe pendiente tal como lo calcula el servidor. `null` cuando todavia
   /// no hay plan ni orden: la tarjeta **no** inventa una cifra.
@@ -57,9 +57,12 @@ class LicenseExpiredScreen extends StatelessWidget {
 
   Widget _sheet(BuildContext context) {
     final days = daysExpired ?? 0;
-    final detail = days > 0
-        ? 'El ${_date(expiredAt)} · hace $days día${days == 1 ? '' : 's'}'
-        : 'El ${_date(expiredAt)}';
+    final expired = expiredAt;
+    final detail = expired == null
+        ? 'Fecha de vencimiento no disponible'
+        : days > 0
+        ? 'El ${_date(expired)} · hace $days día${days == 1 ? '' : 's'}'
+        : 'El ${_date(expired)}';
 
     final left = Column(
       crossAxisAlignment: CrossAxisAlignment.start,

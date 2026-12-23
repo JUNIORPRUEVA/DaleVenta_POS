@@ -242,7 +242,9 @@ class AuthInterceptor extends Interceptor {
     final statusCode = err.response?.statusCode;
     final responseData = err.response?.data;
     final errorCode = responseData is Map
-        ? responseData['errorCode']?.toString().toUpperCase()
+        ? (responseData['errorCode'] ?? responseData['code'])
+              ?.toString()
+              .toUpperCase()
         : null;
     final errorMessage = responseData is Map
         ? responseData['message']?.toString().toLowerCase()
@@ -251,6 +253,8 @@ class AuthInterceptor extends Interceptor {
         errorCode == 'LICENSE_BLOCKED' ||
         errorCode == 'LICENSE_EXPIRED' ||
         errorCode == 'LICENSE_INACTIVE' ||
+        errorCode == 'LICENSE_RESTRICTED' ||
+        errorCode == 'LICENSE_SUSPENDED' ||
         errorMessage?.contains('licencia no activa') == true ||
         errorMessage?.contains('licencia expirada') == true ||
         errorMessage?.contains('licencia bloqueada') == true;
@@ -268,20 +272,20 @@ class AuthInterceptor extends Interceptor {
     if (hadAuthHeader &&
         (statusCode == 401 || statusCode == 403) &&
         licenseInactive) {
-      if (!publicAuthPath) {
-        sessionEvents.requestUnauthorizedLogout(reason: 'license_expired');
+      // Never retry the financial request or clear identity for a commercial
+      // restriction. The license endpoint itself must not trigger a fetch loop.
+      if (!publicAuthPath &&
+          err.requestOptions.path.split('?').first != '/license') {
+        sessionEvents.requestLicenseAccessRefresh();
       }
       return handler.next(err);
     }
 
     if (hadAuthHeader &&
         statusCode == 403 &&
-        (licenseInactive ||
-            errorCode == 'LICENSE_PRODUCT_LIMIT_REACHED' ||
+        (errorCode == 'LICENSE_PRODUCT_LIMIT_REACHED' ||
             errorCode == 'LICENSE_USER_LIMIT_REACHED')) {
-      sessionEvents.requestUnauthorizedLogout(
-        reason: licenseInactive ? 'license_expired' : null,
-      );
+      sessionEvents.requestLicenseAccessRefresh();
       return handler.next(err);
     }
 
@@ -316,9 +320,7 @@ class AuthInterceptor extends Interceptor {
           return handler.resolve(retryResponse);
         }
         if (refreshed.shouldLogout && hadAuthHeader) {
-          sessionEvents.requestUnauthorizedLogout(
-            reason: licenseInactive ? 'license_expired' : null,
-          );
+          sessionEvents.requestUnauthorizedLogout();
         }
       } catch (_) {
         // Fall through to original error.
